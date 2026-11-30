@@ -518,6 +518,61 @@ function FP:GetHiddenQuestData(questID, questTitle, questText)
     local lower = IsSafeStr(questTitle) and questTitle:lower() or ""
     local txtLower = IsSafeStr(questText) and questText:lower() or ""
 
+    -- Bartolo's Yeti Fur Cloak (565): prioritize the Yeti Fur mob-drop cave (46.5, 31.5) over
+    -- Blizzard's Dun Garok / Wetlands raw-cloth / vendor blobs until 10/10 Yeti Fur is collected.
+    if qNum == 565 or lower:find("bartolo", 1, true) or lower:find("yeti fur cloak", 1, true) then
+        local yetiDone = false
+        local targetId = qNum or 565
+        if C_QuestLog and C_QuestLog.GetQuestObjectives then
+            local ok, objs = pcall(C_QuestLog.GetQuestObjectives, targetId)
+            if ok and type(objs) == "table" then
+                for _, obj in ipairs(objs) do
+                    local t = type(obj) == "table" and IsSafeStr(obj.text) and obj.text:lower() or ""
+                    if t:find("yeti", 1, true) then
+                        yetiDone = (obj.finished == true)
+                        break
+                    end
+                end
+            end
+        end
+        if not yetiDone and GetQuestLogIndexByID and GetQuestLogLeaderBoard then
+            local okI, logIdx = pcall(GetQuestLogIndexByID, targetId)
+            if okI and IsSafeNum(logIdx) and logIdx > 0 then
+                local num = GetNumQuestLeaderBoards and GetNumQuestLeaderBoards(logIdx) or 0
+                for j = 1, num do
+                    local desc, _, done = GetQuestLogLeaderBoard(j, logIdx)
+                    if IsSafeStr(desc) and desc:lower():find("yeti", 1, true) then
+                        yetiDone = (done == true or done == 1)
+                        break
+                    end
+                end
+            end
+        end
+        if not yetiDone then
+            return {
+                questID  = targetId,
+                mapID    = 1424,
+                x        = 46.5,
+                y        = 31.5,
+                title    = isIt and "Grotta degli Yeti (0/10 Yeti Fur)" or "Yeti Cave (0/10 Yeti Fur)",
+                desc     = isIt and "Raccogli Yeti Fur dagli Yeti a nord di Southshore (46.5, 31.5). Fine Thread si compra a Southshore; Bolt of Woolen Cloth e Hillman's Cloak sono craft (Sarto/Pellettiere) o Casa d'Aste: i mob a Dun Garok e Wetlands droppano solo Wool Cloth grezzo." or "Kill Yetis north of Southshore (46.5, 31.5) for Yeti Fur. Fine Thread is bought from vendors in Southshore; Bolt of Woolen Cloth and Hillman's Cloak are crafted (Tailoring/Leatherworking) or bought on AH.",
+                hint     = "Hillsbrad Foothills (46.5, 31.5)",
+                isRiddle = true,
+            }
+        else
+            return {
+                questID  = targetId,
+                mapID    = 1424,
+                x        = 49.3,
+                y        = 55.6,
+                title    = isIt and "Southshore — Mercante & Bartolo" or "Southshore — Vendor & Bartolo",
+                desc     = isIt and "Yeti Fur completato! Compra Fine Thread dal mercante di fornitura a Southshore (49.3, 55.6); procurati Bolt of Woolen Cloth (Sarto) e Hillman's Cloak (Pellettiere/Asta), poi torna da Bartolo." or "Yeti Fur done! Buy Fine Thread from the Trade Goods vendor in Southshore (49.3, 55.6), obtain Bolt of Woolen Cloth (Tailoring) & Hillman's Cloak (Leatherworking/AH), then turn in to Bartolo.",
+                hint     = "Southshore (49.3, 55.6)",
+                isRiddle = true,
+            }
+        end
+    end
+
     -- 1. Direct QuestID Match
     if IsSafeNum(qNum) and self.HIDDEN_QUEST_POIS[qNum] then
         local d = self.HIDDEN_QUEST_POIS[qNum]

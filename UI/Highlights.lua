@@ -604,6 +604,7 @@ local function RebuildQuestLookup()
                 prevLootCounts[objKey] = curCount
             end
 
+            local questObjs = {}
             local numLeader = (GetNumQuestLeaderBoards and SafeCall(GetNumQuestLeaderBoards)) or 0
             if numLeader == 0 and GetNumQuestLeaderBoards then
                 numLeader = SafeCall(GetNumQuestLeaderBoards, i) or 0
@@ -624,23 +625,13 @@ local function RebuildQuestLookup()
                         local objDone = isReady or done == true or done == 1 or counterDone or (isCompleteText ~= nil)
                         local role = (objType == "item" and "LOOT") or "KILL"
                         TrackObjectiveProgress(descLower, role, nCur)
-                        if objDone then
-                            finishedObjectives[#finishedObjectives + 1] = {
-                                questId = qid,
-                                questTitle = cleanTitle,
-                                text = descLower,
-                                role = role,
-                                questHints = (role == "LOOT") and questHints or nil,
-                            }
-                        else
-                            unfinishedObjectives[#unfinishedObjectives + 1] = {
-                                questId = qid,
-                                questTitle = cleanTitle,
-                                text = descLower,
-                                role = role,
-                                questHints = (role == "LOOT") and questHints or nil,
-                            }
-                        end
+                        questObjs[#questObjs + 1] = {
+                            questId = qid,
+                            questTitle = cleanTitle,
+                            text = descLower,
+                            role = role,
+                            done = objDone,
+                        }
                     end
                 end
             elseif C_QuestLog and C_QuestLog.GetQuestObjectives then
@@ -657,26 +648,39 @@ local function RebuildQuestLookup()
                                     and type(obj.numFulfilled) == "number" and obj.numFulfilled >= obj.numRequired)
                             local role = (obj.type == "item" and "LOOT") or "KILL"
                             TrackObjectiveProgress(objLower, role, nCur)
-                            if objDone then
-                                finishedObjectives[#finishedObjectives + 1] = {
-                                    questId = qid,
-                                    questTitle = cleanTitle,
-                                    text = objLower,
-                                    role = role,
-                                    questHints = (role == "LOOT") and questHints or nil,
-                                }
-                            else
-                                unfinishedObjectives[#unfinishedObjectives + 1] = {
-                                    questId = qid,
-                                    questTitle = cleanTitle,
-                                    text = objLower,
-                                    role = role,
-                                    questHints = (role == "LOOT") and questHints or nil,
-                                }
-                            end
+                            questObjs[#questObjs + 1] = {
+                                questId = qid,
+                                questTitle = cleanTitle,
+                                text = objLower,
+                                role = role,
+                                done = objDone,
+                            }
                         end
                     end
                 end
+            end
+
+            for idx, entry in ipairs(questObjs) do
+                if entry.role == "LOOT" and questHints then
+                    local filtered = {}
+                    for _, h in ipairs(questHints) do
+                        local claimedByOther = false
+                        for oIdx, other in ipairs(questObjs) do
+                            if oIdx ~= idx and other.text and other.text:find(h.key, 1, true) then
+                                claimedByOther = true
+                                break
+                            end
+                        end
+                        if not claimedByOther then
+                            filtered[#filtered + 1] = h
+                        end
+                    end
+                    if #filtered > 0 then
+                        entry.questHints = filtered
+                    end
+                end
+                local targetList = entry.done and finishedObjectives or unfinishedObjectives
+                targetList[#targetList + 1] = entry
             end
         end
     end

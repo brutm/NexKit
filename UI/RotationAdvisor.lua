@@ -2480,3 +2480,8 @@ function FP:DumpRotationDebug()
             tostring(c.durationObj ~= nil), tostring(c.usable), tostring(c.noMana), tostring(c.inRange)))
     end
 end
+
+SLASH_NKROTDEBUG1 = "/nkrotdebug"
+SlashCmdList["NKROTDEBUG"] = function()
+    FP:DumpRotationDebug()
+end
