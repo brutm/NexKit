@@ -3431,7 +3431,11 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
                 UpdatePartyGrid()
             end
         elseif event == "UNIT_AURA" then
+            local arg2 = ...
             if arg1 then
+                if FP.RecordCombatUnitAuraEvent and InCombatLockdown and InCombatLockdown() then
+                    pcall(FP.RecordCombatUnitAuraEvent, FP, arg1, arg2)
+                end
                 if IsGridPartyEnabled() and (arg1:match("^party%d+$") or arg1 == "player") then
                     UpdatePartyGrid()
                 elseif arg1:match("^party%d+$") then
@@ -4053,28 +4057,89 @@ function FP:BuildPartyAuraDebugLines(tag)
     lines[#lines + 1] = "BLIZZ_CUF_1: " .. InspectUnitFrameDetail("CPF1", _G["CompactPartyFrameMember1"])
     lines[#lines + 1] = "BLIZZ_CUF_2: " .. InspectUnitFrameDetail("CPF2", _G["CompactPartyFrameMember2"])
 
-    if _G["PartyFrame"] then
-        local pf = _G["PartyFrame"]
-        local pfKeys = {}
-        pcall(function()
-            for k in pairs(pf) do
-                if type(k) == "string" and (k:lower():find("member") or k:lower():find("pool") or k:lower():find("party") or k:lower():find("aura")) then
-                    pfKeys[#pfKeys + 1] = k
+    -- Inspect children/overlays on CompactPartyFrameMember1 & PartyFrame.MemberFrame1..2
+    local function InspectChildrenAndFields(tag, obj)
+        if not obj then return tag .. "=nil" end
+        local childList = {}
+        local okCh, kids = pcall(function() return { obj:GetChildren() } end)
+        if okCh and type(kids) == "table" then
+            for ci, ch in ipairs(kids) do
+                if ci <= 12 then
+                    local okNm, cNm = pcall(function() return ch.GetName and ch:GetName() end)
+                    local okSh, cSh = pcall(function() return ch.IsShown and ch:IsShown() end)
+                    local okCh2, nSub = pcall(function() return ch.GetNumChildren and ch:GetNumChildren() end)
+                    childList[#childList + 1] = string.format("%s(sh=%s,ch=%s)",
+                        okNm and DebugRaw(cNm) or ("c" .. ci),
+                        okSh and DebugRaw(cSh) or "ERR",
+                        okCh2 and tostring(nSub) or "?")
                 end
             end
-        end)
-        table.sort(pfKeys)
-        lines[#lines + 1] = "BLIZZ_PARTYFRAME keys=[" .. table.concat(pfKeys, ",") .. "]"
-        if pf.PartyMemberFramePool and pf.PartyMemberFramePool.EnumerateActive then
-            local pIdx = 0
-            pcall(function()
-                for mf in pf.PartyMemberFramePool:EnumerateActive() do
-                    pIdx = pIdx + 1
-                    if pIdx <= 2 then
-                        lines[#lines + 1] = "BLIZZ_PMF#" .. pIdx .. ": " .. InspectUnitFrameDetail("PMF" .. pIdx, mf)
+        end
+        local regList = {}
+        local okR, regs = pcall(function() return { obj:GetRegions() } end)
+        if okR and type(regs) == "table" then
+            for ri, rg in ipairs(regs) do
+                if ri <= 6 then
+                    local okSh, rSh = pcall(function() return rg.IsShown and rg:IsShown() end)
+                    local okTx, rTx = pcall(function() return rg.GetTexture and rg:GetTexture() end)
+                    if okTx and rTx ~= nil then
+                        regList[#regList + 1] = string.format("r%d(sh=%s,tx=%s)", ri, okSh and DebugRaw(rSh) or "?", DebugRaw(rTx))
                     end
                 end
-            end)
+            end
+        end
+        return string.format("%s ch=[%s] reg=[%s]", tag, table.concat(childList, ","), table.concat(regList, ","))
+    end
+
+    local cpf1 = _G["CompactPartyFrameMember1"]
+    if cpf1 then
+        lines[#lines + 1] = InspectChildrenAndFields("CPF1_SUB", cpf1)
+        if cpf1.DispelOverlay then
+            lines[#lines + 1] = InspectChildrenAndFields("CPF1_DISP_OV", cpf1.DispelOverlay)
+        end
+        if cpf1.BigDefensiveBuff then
+            lines[#lines + 1] = InspectChildrenAndFields("CPF1_BIGDEF", cpf1.BigDefensiveBuff)
+        end
+    end
+
+    local function InspectTblSizeAndSample(tbl)
+        if type(tbl) ~= "table" then return tostring(tbl) end
+        local cnt = 0
+        local k1, v1 = nil, nil
+        pcall(function()
+            for k, v in pairs(tbl) do
+                cnt = cnt + 1
+                if not k1 then k1, v1 = k, v end
+            end
+        end)
+        local sub = ""
+        if type(v1) == "table" then
+            local okI, ic = pcall(function() return v1.icon end)
+            local okN, nm = pcall(function() return v1.name end)
+            sub = string.format(",1=[ic=%s,nm=%s]", okI and DebugRaw(ic) or "ERR", okN and DebugRaw(nm) or "ERR")
+        end
+        return string.format("tbl(n=%d,k1=%s%s)", cnt, DebugRaw(k1), sub)
+    end
+
+    if _G["PartyFrame"] then
+        local pf = _G["PartyFrame"]
+        local ucv = (GetCVar and SafeCall(GetCVar, "useCompactPartyFrames"))
+        lines[#lines + 1] = "BLIZZ_PARTY_CVAR useCompactPartyFrames=" .. tostring(ucv)
+        for mIdx = 1, 2 do
+            local mf = pf["MemberFrame" .. mIdx]
+            if mf then
+                lines[#lines + 1] = "BLIZZ_PF_M" .. mIdx .. ": " .. InspectUnitFrameDetail("M" .. mIdx, mf)
+                local okB, bTbl = pcall(function() return mf.buffs end)
+                local okD, dTbl = pcall(function() return mf.debuffs end)
+                lines[#lines + 1] = string.format("  M%d_TBLS buffs=%s debuffs=%s numDeb=%s",
+                    mIdx,
+                    okB and InspectTblSizeAndSample(bTbl) or "ERR",
+                    okD and InspectTblSizeAndSample(dTbl) or "ERR",
+                    tostring(mf.numDebuffs))
+                if mf.AuraFrameContainer then
+                    lines[#lines + 1] = "  M" .. mIdx .. "_" .. InspectChildrenAndFields("AuraCont", mf.AuraFrameContainer)
+                end
+            end
         end
     end
 
@@ -4084,12 +4149,22 @@ function FP:BuildPartyAuraDebugLines(tag)
             local visList = {}
             for idx, af in ipairs(bf.auraFrames) do
                 local okV, v = pcall(function() return af and af.IsShown and af:IsShown() end)
-                if okV and v == true and #visList < 4 then
-                    visList[#visList + 1] = "#" .. idx .. "(" .. InspectAuraChildFrame(af) .. ")"
+                if okV and v == true and #visList < 10 then
+                    local regTx = InspectChildrenAndFields("f" .. idx, af)
+                    visList[#visList + 1] = "#" .. idx .. "(" .. InspectAuraChildFrame(af) .. " " .. regTx .. ")"
                 end
             end
             lines[#lines + 1] = "BLIZZ_" .. bfName .. "_VIS: " .. (#visList > 0 and table.concat(visList, " | ") or "none")
         end
+    end
+
+    if combatUnitAuraLog and #combatUnitAuraLog > 0 then
+        lines[#lines + 1] = "COMBAT_UNIT_AURA_EVENTS=" .. tostring(#combatUnitAuraLog)
+        for _, ln in ipairs(combatUnitAuraLog) do
+            lines[#lines + 1] = "  " .. ln
+        end
+    else
+        lines[#lines + 1] = "COMBAT_UNIT_AURA_EVENTS=0"
     end
     return lines
 end
@@ -4125,7 +4200,47 @@ function FP:DumpPartyAuraDebug(tag, printToChat)
     return lines
 end
 
+local combatUnitAuraLog = {}
+
+function FP:RecordCombatUnitAuraEvent(unit, updateInfo)
+    if #combatUnitAuraLog >= 8 then return end
+    local infoDesc = DebugRaw(updateInfo)
+    if type(updateInfo) == "table" then
+        local okF, isFull = pcall(function() return updateInfo.isFullUpdate end)
+        local okA, addTbl = pcall(function() return updateInfo.addedAuras end)
+        local okU, updTbl = pcall(function() return updateInfo.updatedAuraInstanceIDs end)
+        local okR, remTbl = pcall(function() return updateInfo.removedAuraInstanceIDs end)
+        local addDesc = "nil"
+        if okA and type(addTbl) == "table" then
+            local okN, nA = pcall(function() return #addTbl end)
+            if okN and type(nA) == "number" and nA > 0 and type(addTbl[1]) == "table" then
+                local a1 = addTbl[1]
+                local okI, ic = pcall(function() return a1.icon end)
+                local okNm, nm = pcall(function() return a1.name end)
+                local okId, aid = pcall(function() return a1.auraInstanceID end)
+                local okD, dis = pcall(function() return a1.dispelName end)
+                addDesc = string.format("n=%d[ic=%s,nm=%s,id=%s,dis=%s]", nA,
+                    okI and DebugRaw(ic) or "ERR",
+                    okNm and DebugRaw(nm) or "ERR",
+                    okId and DebugRaw(aid) or "ERR",
+                    okD and DebugRaw(dis) or "ERR")
+            else
+                addDesc = "tbl(n=" .. (okN and tostring(nA) or "?") .. ")"
+            end
+        elseif okA and addTbl ~= nil then
+            addDesc = DebugRaw(addTbl)
+        end
+        infoDesc = string.format("full=%s add=%s upd=%s rem=%s",
+            okF and DebugRaw(isFull) or "ERR",
+            addDesc,
+            okU and (type(updTbl) == "table" and ("n=" .. tostring(#updTbl)) or DebugRaw(updTbl)) or "ERR",
+            okR and (type(remTbl) == "table" and ("n=" .. tostring(#remTbl)) or DebugRaw(remTbl)) or "ERR")
+    end
+    combatUnitAuraLog[#combatUnitAuraLog + 1] = string.format("UA(%s): %s", tostring(unit), infoDesc)
+end
+
 function FP:OnPartyDebugCombatStart()
+    combatUnitAuraLog = {}
     if not combatDebugState.autoCapturedOnce then
         combatDebugState.inCombatArmed = true
         combatDebugState.phase = 0
