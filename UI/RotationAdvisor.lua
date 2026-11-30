@@ -300,6 +300,9 @@ local CAST_TARGET_DEBUFF_DURATIONS = {
     ["plague strike"]            = { key = "blood plague", dur = 15.0 },
     ["blood plague"]             = { key = "blood plague", dur = 15.0 },
     ["piaga del sangue"]         = { key = "blood plague", dur = 15.0 },
+    ["judgement of the crusader"] = { key = "crusader", dur = 20.0 },
+    ["judgment of the crusader"]  = { key = "crusader", dur = 20.0 },
+    ["giudizio del crociato"]     = { key = "crusader", dur = 20.0 },
 }
 
 local function ResolveTrackKey(spellNames, map)
@@ -695,22 +698,48 @@ local tocVersion = GetBuildInfo and select(4, SafeCall(GetBuildInfo)) or nil
 local judgementRequiresSeal = (type(tocVersion) == "number" and tocVersion >= 20000 and tocVersion < 30000) and true or nil
 local cachedPaladinSeals = nil
 local cachedJudgementSpell = nil
+local activeSealIsCrusader = false
 local lastRecommendedSealTime = 0
 local lastRecommendedSealID = nil
 local trackedPaladinCDs = {}
 local lastPaladinCDCount = 0
 
 local PALADIN_SEAL_SPELLS = {
-    [864] = true, [20154] = true, [21082] = true, [21084] = true, [20287] = true, [20288] = true, [20289] = true, [20290] = true,
+    [864] = true, [20154] = true, [21084] = true, [20287] = true, [20288] = true, [20289] = true, [20290] = true,
     [20291] = true, [20292] = true, [20293] = true, [27155] = true, -- Seal of Righteousness
     [20375] = true, [20915] = true, [20918] = true, [20919] = true, [20920] = true, [27170] = true, -- Seal of Command
     [20165] = true, [20356] = true, [20357] = true, [27166] = true, -- Seal of Wisdom
-    [20305] = true, [20306] = true, [20307] = true, [20308] = true, [20162] = true, [20309] = true, [27158] = true, -- Seal of the Crusader
+    [21082] = true, [20162] = true, [20305] = true, [20306] = true, [20307] = true, [20308] = true, [20309] = true, [27158] = true, -- Seal of the Crusader
     [20166] = true, [20332] = true, [20333] = true, [20334] = true, [27160] = true, -- Seal of Light
     [20164] = true, [10324] = true, [10325] = true, [10326] = true, -- Seal of Justice
     [31801] = true, [53736] = true, [348704] = true, -- Seal of Vengeance / Truth
     [31892] = true, [53720] = true, -- Seal of Blood / Corruption / Martyr
 }
+
+local CRUSADER_SEAL_IDS = {
+    [21082] = true, [20162] = true, [20305] = true, [20306] = true,
+    [20307] = true, [20308] = true, [20309] = true, [27158] = true,
+}
+
+local function IsCrusaderSeal(name, sid)
+    if sid and CRUSADER_SEAL_IDS[sid] then return true end
+    if type(name) == "string" and name ~= "" then
+        local low = string.lower(name)
+        if low:find("judgement", 1, true) or low:find("judgment", 1, true) or low:find("giudizio", 1, true)
+            or low:find("strike", 1, true) or low:find("assalto", 1, true)
+        then
+            return false
+        end
+        if (low:find("seal of", 1, true) or low:find("sigillo", 1, true) or low:find("siegel", 1, true)
+            or low:find("sello", 1, true) or low:find("sceau", 1, true))
+            and (low:find("crusader", 1, true) or low:find("crociato", 1, true)
+                or low:find("kreuzfahrer", 1, true) or low:find("cruzado", 1, true) or low:find("crois", 1, true))
+        then
+            return true
+        end
+    end
+    return false
+end
 
 local function IsPaladinSealSpellOrBuff(name, sid, extraIDs, extraNames, icon, extraIcons)
     if sid == 25780 then return false end
@@ -801,6 +830,7 @@ local function IsPaladinSealActive(knownSeals)
     end
 
     local matchedLive = false
+    local matchedCrusader = false
     local matchedExp = 0
     local matchedDur = 0
     local totalSlots = 0
@@ -864,6 +894,7 @@ local function IsPaladinSealActive(knownSeals)
                         readableSlots = readableSlots + 1
                         if IsPaladinSealSpellOrBuff(aName, aSid, extraIDs, extraNames, aIcon, extraIcons) then
                             matchedLive = true
+                            matchedCrusader = IsCrusaderSeal(aName, aSid)
                             matchedExp = (type(aExp) == "number" and aExp > 0) and aExp or 0
                             matchedDur = (type(aDur) == "number" and aDur > 0) and aDur or 0
                             break
@@ -891,6 +922,7 @@ local function IsPaladinSealActive(knownSeals)
                     readableSlots = readableSlots + 1
                     if IsPaladinSealSpellOrBuff(n, s, extraIDs, extraNames, ic, extraIcons) then
                         matchedLive = true
+                        matchedCrusader = IsCrusaderSeal(n, s)
                         matchedExp = (ex > 0) and ex or 0
                         matchedDur = (du > 0) and du or 0
                         break
@@ -912,6 +944,7 @@ local function IsPaladinSealActive(knownSeals)
     if matchedLive then
         lastKnownSealMatchedAt = now
         lastKnownSealExp = matchedExp or 0
+        activeSealIsCrusader = matchedCrusader
         if matchedDur >= 60 then
             observedSealDuration = matchedDur
         elseif matchedDur == 0 and matchedExp == 0 then
@@ -927,7 +960,7 @@ local function IsPaladinSealActive(knownSeals)
             pendingJudgementVerifyAt = 0
             hadLiveSealBeforeJudgement = false
         end
-        return true
+        return true, activeSealIsCrusader
     end
 
     -- Empirically learn whether Judgement requires an active Seal on this client (TBC/Classic = true, WotLK+ = false)
@@ -950,14 +983,19 @@ local function IsPaladinSealActive(knownSeals)
             local jUsable, jNoMana = IsSpellUsableCompat(jSpell)
             if jUsable == true or jNoMana == true then
                 combatTrackedSealUntil = math.max(combatTrackedSealUntil, now + math.min(observedSealDuration, 30.0))
-                return true
+                return true, activeSealIsCrusader
             elseif jUsable == false and not jNoMana and activeSealGraceUntil <= now then
                 combatTrackedSealUntil = 0
                 lastConfirmedSealUntil = 0
-                return false
+                activeSealIsCrusader = false
+                return false, false
             end
         end
-        return (combatTrackedSealUntil > now) or (lastConfirmedSealUntil > now) or (activeSealGraceUntil > now)
+        local trackedActive = (combatTrackedSealUntil > now) or (lastConfirmedSealUntil > now) or (activeSealGraceUntil > now)
+        if not trackedActive then
+            activeSealIsCrusader = false
+        end
+        return trackedActive, (trackedActive and activeSealIsCrusader or false)
     end
 
     -- Auras are readable and no Seal buff was found:
@@ -969,7 +1007,11 @@ local function IsPaladinSealActive(knownSeals)
         pendingJudgementVerifyAt = 0
         hadLiveSealBeforeJudgement = false
     end
-    return (activeSealGraceUntil > now)
+    local graceActive = (activeSealGraceUntil > now)
+    if not graceActive then
+        activeSealIsCrusader = false
+    end
+    return graceActive, (graceActive and activeSealIsCrusader or false)
 end
 
 local function ResolvePaladinSealSpells()
@@ -978,7 +1020,7 @@ local function ResolvePaladinSealSpells()
     local sealCommand   = FindBestSpellInRanks({ 20375, 20915, 20918, 20919, 20920, 27170 }, { "Seal of Command", "Sigillo del Comando" })
     local sealVengeance = FindBestSpellInRanks({ 31801, 53736, 348704, 31892, 53720 }, { "Seal of Vengeance", "Seal of Truth", "Seal of Corruption", "Seal of Blood", "Seal of the Martyr" })
     local sealWisdom    = FindBestSpellInRanks({ 20165, 20356, 20357, 27166 }, { "Seal of Wisdom", "Sigillo della Saggezza" })
-    local sealCrusader  = FindBestSpellInRanks({ 20305, 20306, 20307, 20308, 20162, 20309, 27158 }, { "Seal of the Crusader", "Sigillo del Crociato" })
+    local sealCrusader  = FindBestSpellInRanks({ 21082, 20162, 20305, 20306, 20307, 20308, 20309, 27158 }, { "Seal of the Crusader", "Sigillo del Crociato" })
     cachedPaladinSeals = { sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader }
     cachedJudgementSpell = FindBestSpellInRanks({ 20271, 53408, 53407, 440677 }, { "Judgement", "Judgement of Light", "Judgement of Wisdom", "Giudizio", "Giudizio della Luce", "Giudizio della Saggezza" })
     return sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, cachedJudgementSpell
@@ -1079,7 +1121,7 @@ local function BuildRotation(ctx)
 
         local sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, judgement = ResolvePaladinSealSpells()
 
-        local activeSeal = IsPaladinSealActive(cachedPaladinSeals)
+        local activeSeal, isCrusaderSeal = IsPaladinSealActive(cachedPaladinSeals)
 
         local holyStrike       = FindBestSpellInRanks({ 680, 10332 }, { "Holy Strike", "Colpo Sacro", "Assalto Sacro" })
         local holyShield       = FindBestSpellInRanks({ 20925, 20927, 20928, 27179, 48952 }, { "Holy Shield", "Scudo Sacro" })
@@ -1114,8 +1156,41 @@ local function BuildRotation(ctx)
             preferredSeal = sealRighteous or sealCommand or sealCrusader or sealFury
         end
 
-        if preferredSeal and not activeSeal then
-            AddCandidate(preferredSeal, "SIGILLO", "Attiva il Sigillo per il combattimento", { noRangeCheck = true })
+        local hasJotC = canAttack and UnitHasDebuffNamed("target", {
+            "Judgement of the Crusader", "Judgment of the Crusader", "Giudizio del Crociato",
+            21183, 20188, 20300, 20301, 20302, 20303, 27159,
+        })
+        local jRem = 99
+        if judgement then
+            local rawJRem, _, jReady = GetSpellCooldownCompat(judgement)
+            jRem = (type(rawJRem) == "number" and rawJRem > 0) and rawJRem or ((jReady == false) and 8.0 or 0)
+        end
+
+        -- Classic/TBC DPS & Solo opener: judge Seal of the Crusader first (+Holy damage taken) before main Seal
+        local wantCrusaderOpener = (sealCrusader ~= nil) and (judgement ~= nil) and canAttack
+            and (not hasJotC) and (ctx.targetHp >= 35)
+            and (ctx.role ~= "TANK" or not isProt)
+            and (not isHoly or ctx.role ~= "HEALER")
+            and (jRem <= 2.5)
+
+        if not activeSeal then
+            if wantCrusaderOpener then
+                AddCandidate(sealCrusader, "CROCIATO", "Sigillo del Crociato: giudica prima (+danno sacro)", { noRangeCheck = true })
+            elseif preferredSeal then
+                AddCandidate(preferredSeal, "SIGILLO", "Attiva il Sigillo per il combattimento", { noRangeCheck = true })
+            end
+        elseif isCrusaderSeal and canAttack and (hasJotC or jRem > 2.5) and preferredSeal and not IsCrusaderSeal(GetSpellNameCompat(preferredSeal), preferredSeal) then
+            AddCandidate(preferredSeal, "SIGILLO", "Sostituisci Crociato con il Sigillo principale", { noRangeCheck = true })
+        end
+
+        local judgementAdded = false
+        local function AddJudgement(reason)
+            if judgementAdded or not judgement or not canAttack then return end
+            local jUsable = IsSpellUsableCompat(judgement)
+            if activeSeal or jUsable then
+                judgementAdded = true
+                AddCandidate(judgement, "GIUDIZIO", reason)
+            end
         end
 
         local hasArtOfWar = UnitHasAuraNamed("player", { "The Art of War", "L'Arte della Guerra" })
@@ -1126,6 +1201,9 @@ local function BuildRotation(ctx)
             if holyShield and ctx.isShieldEquipped and not UnitHasAuraNamed("player", { "Holy Shield", "Scudo Sacro", 20925, 20927, 20928, 27179, 48952 }) then
                 AddCandidate(holyShield, "DIFESA", "Holy Shield: Parata & minaccia sacra", { noRangeCheck = true })
             end
+            if activeSeal and isCrusaderSeal and not hasJotC then
+                AddJudgement("Giudizio del Crociato: applica +danno sacro prima degli attacchi")
+            end
             if avengersShield and canAttack then
                 AddCandidate(avengersShield, "PULL/BURST", "Scudo del Vendicatore: Danno sacro a rimbalzo")
             end
@@ -1135,12 +1213,7 @@ local function BuildRotation(ctx)
             if shieldRighteous and canAttack and ctx.isShieldEquipped then
                 AddCandidate(shieldRighteous, "MINACCIA", "Shield of Righteousness: Danno/Minaccia con scudo")
             end
-            if judgement and canAttack then
-                local jUsable = IsSpellUsableCompat(judgement)
-                if activeSeal or jUsable then
-                    AddCandidate(judgement, "GIUDIZIO", "Judgement: Scarica il sigillo sul bersaglio")
-                end
-            end
+            AddJudgement("Judgement: Scarica il sigillo sul bersaglio")
             if holyStrike and canAttack then
                 AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro principale")
             end
@@ -1163,18 +1236,16 @@ local function BuildRotation(ctx)
             if hammerOfWrath and canAttack and ctx.targetHp <= 20 then
                 AddCandidate(hammerOfWrath, "ESECUZIONE", "Hammer of Wrath: Esecuzione < 20%")
             end
+            if activeSeal and isCrusaderSeal and not hasJotC then
+                AddJudgement("Giudizio del Crociato: applica +danno sacro prima degli attacchi")
+            end
             if crusaderStrike and canAttack then
                 AddCandidate(crusaderStrike, "STRIKE", "Crusader Strike su ricarica")
             end
             if holyStrike and canAttack then
                 AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro principale")
             end
-            if judgement and canAttack then
-                local jUsable = IsSpellUsableCompat(judgement)
-                if activeSeal or jUsable then
-                    AddCandidate(judgement, "GIUDIZIO", "Judgement sul bersaglio")
-                end
-            end
+            AddJudgement("Judgement sul bersaglio")
             if divineStorm and canAttack then
                 AddCandidate(divineStorm, "AOE", "Divine Storm: Danno sacro ad area")
             end
@@ -1189,11 +1260,12 @@ local function BuildRotation(ctx)
             end
         else
             local holyShock = FindBestSpellInRanks({ 20473, 20929, 20930, 27174, 48825 }, { "Holy Shock", "Folgore Sacra" })
+            if activeSeal and isCrusaderSeal and not hasJotC then
+                AddJudgement("Giudizio del Crociato: applica +danno sacro prima degli attacchi")
+            end
             if holyShock and canAttack then AddCandidate(holyShock, "SHOCK", "Holy Shock istantaneo") end
             if holyStrike and canAttack then AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro") end
-            if judgement and canAttack and (activeSeal or IsSpellUsableCompat(judgement)) then
-                AddCandidate(judgement, "GIUDIZIO", "Giudizio")
-            end
+            AddJudgement("Giudizio")
             if consecrate and canAttack and ctx.powerPct >= 0.25 then AddCandidate(consecrate, "AOE", "Consacrazione", { noRangeCheck = true }) end
             if exorcism and canAttack and isDemonOrUndead then AddCandidate(exorcism, "BURST", "Esorcismo") end
         end
@@ -2053,7 +2125,7 @@ local function UpdateRotationUI()
 
     local uiNow = (GetTime and SafeCall(GetTime)) or 0
     if type(uiNow) == "number" then
-        if first and first.badge == "SIGILLO" then
+        if first and (first.badge == "SIGILLO" or first.badge == "CROCIATO") then
             lastRecommendedSealTime = uiNow
             lastRecommendedSealID = first.spellID
         end
@@ -2264,6 +2336,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
             if IsPaladinSealSpellOrBuff(sentName, sentID) then
                 activeSealGraceUntil = math.max(activeSealGraceUntil, now + 3.0)
                 combatTrackedSealUntil = math.max(combatTrackedSealUntil, now + observedSealDuration)
+                activeSealIsCrusader = IsCrusaderSeal(sentName, sentID)
             end
         end
     elseif event == "UNIT_SPELLCAST_START" and IsAccessible(arg1) and arg1 == "player" then
@@ -2352,15 +2425,30 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
 
         if IsJudgementSpell(spellName, spellID) then
             activeSealGraceUntil = 0
+            if activeSealIsCrusader and UnitExists and SafeBoolean(SafeCall(UnitExists, "target"), false) then
+                local rawG = UnitGUID and SafeCall(UnitGUID, "target")
+                local tgtG = IsSafeStr(rawG) and rawG or "target"
+                combatTargetDebuffUntil[tgtG .. ":crusader"] = now + 20.0
+            end
             hadLiveSealBeforeJudgement = (lastKnownSealMatchedAt > 0 and (now - lastKnownSealMatchedAt) < 1.5)
             pendingJudgementVerifyAt = hadLiveSealBeforeJudgement and (now + 0.45) or 0
-            if sealConsumedByJudgement == true then
+            if sealConsumedByJudgement == true or judgementRequiresSeal == true then
                 combatTrackedSealUntil = 0
                 lastConfirmedSealUntil = 0
+                activeSealIsCrusader = false
             end
         elseif IsPaladinSealSpellOrBuff(spellName, spellID) then
             activeSealGraceUntil = now + 3.0
             combatTrackedSealUntil = now + observedSealDuration
+            activeSealIsCrusader = IsCrusaderSeal(spellName, spellID)
+        end
+    end
+
+    if event == "PLAYER_TARGET_CHANGED" then
+        for k in pairs(combatTargetDebuffUntil) do
+            if type(k) == "string" and k:sub(1, 7) == "target:" then
+                combatTargetDebuffUntil[k] = nil
+            end
         end
     end
 
@@ -2373,6 +2461,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
         activeSealGraceUntil = 0
         combatTrackedSealUntil = 0
         lastConfirmedSealUntil = 0
+        activeSealIsCrusader = false
     end
 
     if event == "ACTIONBAR_SLOT_CHANGED" or event == "UPDATE_BINDINGS" then
