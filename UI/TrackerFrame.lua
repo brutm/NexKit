@@ -1274,7 +1274,7 @@ end)
 -- Settings Dialog Frame (4-tab configurable suite: /nk config | /nk settings)
 -------------------------------------------------------------------------------
 local settingsFrame = CreateFrame("Frame", "NexusKitSettingsFrame", UIParent, "BackdropTemplate")
-settingsFrame:SetSize(476, 625)
+settingsFrame:SetSize(660, 590)
 settingsFrame:SetPoint("CENTER")
 settingsFrame:SetBackdrop({
     bgFile   = "Interface\\Buttons\\WHITE8x8",
@@ -1348,8 +1348,20 @@ settingsHelpBtn:SetScript("OnLeave", function()
     if GameTooltip then GameTooltip:Hide() end
 end)
 
+local settingsSidebar = CreateFrame("Frame", nil, settingsFrame, "BackdropTemplate")
+settingsSidebar:SetPoint("TOPLEFT", 14, -44)
+settingsSidebar:SetPoint("BOTTOMLEFT", 14, 46)
+settingsSidebar:SetWidth(174)
+settingsSidebar:SetBackdrop({
+    bgFile   = "Interface\\Buttons\\WHITE8x8",
+    edgeFile = "Interface\\Buttons\\WHITE8x8",
+    edgeSize = 1,
+})
+settingsSidebar:SetBackdropColor(0.04, 0.05, 0.08, 0.90)
+settingsSidebar:SetBackdropBorderColor(0.20, 0.22, 0.27, 0.9)
+
 local settingsBody = CreateFrame("Frame", nil, settingsFrame, "BackdropTemplate")
-settingsBody:SetPoint("TOPLEFT", 14, -74)
+settingsBody:SetPoint("TOPLEFT", 196, -44)
 settingsBody:SetPoint("BOTTOMRIGHT", -14, 46)
 settingsBody:SetBackdrop({
     bgFile   = "Interface\\Buttons\\WHITE8x8",
@@ -1388,14 +1400,50 @@ local function SetNumSetting(key, val)
 end
 
 local SETTINGS_TABS = {
-    { id = "general", labelKey = "CFG_TAB_GENERAL",     fallback = "General" },
-    { id = "nav",     labelKey = "CFG_TAB_NAVIGATION",  fallback = "Navigation" },
-    { id = "prof",    labelKey = "CFG_TAB_PROFESSIONS", fallback = "Professions UI" },
-    { id = "buffs",   labelKey = "CFG_TAB_BUFFS_UI",    fallback = "Buffs & UI" },
+    { id = "general",  section = "settings", labelKey = "CFG_TAB_GENERAL",     fallback = "General & UI" },
+    { id = "quest",    section = "settings", labelKey = "CFG_TAB_QUESTS",      fallback = "Quests & Sync" },
+    { id = "nav",      section = "settings", labelKey = "CFG_TAB_NAVIGATION",  fallback = "Map & Dungeons" },
+    { id = "party",    section = "settings", labelKey = "CFG_TAB_PARTY",       fallback = "Party & Grid" },
+    { id = "prof",     section = "advisors", labelKey = "CFG_TAB_PROFESSIONS", fallback = "Profession Advisor" },
+    { id = "buffs",    section = "advisors", labelKey = "CFG_TAB_BUFFS_UI",    fallback = "Buff Advisor" },
+    { id = "rotation", section = "advisors", labelKey = "CFG_TAB_ROTATION",    fallback = "Rotation Advisor" },
+    { id = "dispel",   section = "advisors", labelKey = "CFG_TAB_DISPEL",      fallback = "Dispel Advisor" },
 }
 
 local SETTINGS_CONTROLS = {
     general = {
+        { kind = "theme", key = "uiTheme", labelKey = "SETTING_UI_THEME", tipKey = "SETTING_UI_THEME_TIP", fallback = "Color theme" },
+        { kind = "locale", key = "locale", labelKey = "SETTING_LANGUAGE", fallback = "Language" },
+        {
+            kind = "checkbox", key = "showMinimapButton", default = true,
+            labelKey = "SETTING_MINIMAP_BTN", tipKey = "SETTING_MINIMAP_BTN_TIP", fallback = "Show Minimap icon",
+            onChange = function()
+                if FP.RefreshMinimapButton then FP:RefreshMinimapButton() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "locked", default = false,
+            labelKey = "SETTING_LOCK_FRAMES", tipKey = "SETTING_LOCK_FRAMES_TIP", fallback = "Lock frames",
+            onChange = function(checked)
+                SetBoolSetting("arrowLocked", checked)
+                UpdateLockVisual(lockBtn)
+                if FP.RefreshArrowLockVisual then FP:RefreshArrowLockVisual() end
+                if FP.RefreshBuffAdvisor then FP:RefreshBuffAdvisor() end
+            end,
+        },
+        {
+            kind = "slider", key = "trackerScale", default = 1.0, min = 0.50, max = 2.00, step = 0.05, fmt = "%.2fx",
+            labelKey = "SETTING_TRACKER_SCALE", tipKey = "SETTING_TRACKER_SCALE_TIP", fallback = "Tracker scale",
+            onChange = function()
+                FP:ApplyTrackerScale()
+            end,
+        },
+        {
+            kind = "checkbox", key = "enableQuestStarterAlert", default = true,
+            labelKey = "SETTING_QUEST_STARTER_ALERT", tipKey = "SETTING_QUEST_STARTER_ALERT_TIP", fallback = "Quest-starter item alert",
+        },
+    },
+    quest = {
         { kind = "checkbox", key = "autoAccept", default = true, labelKey = "SETTING_AUTO_ACCEPT", tipKey = "SETTING_AUTO_ACCEPT_TIP", fallback = "Auto-accept quests" },
         { kind = "checkbox", key = "autoTurnIn", default = true, labelKey = "SETTING_AUTO_TURNIN", tipKey = "SETTING_AUTO_TURNIN_TIP", fallback = "Auto-turn-in quests" },
         {
@@ -1468,50 +1516,29 @@ local SETTINGS_CONTROLS = {
                 if FP.RefreshTracker then FP:RefreshTracker() end
             end,
         },
-        {
-            kind = "checkbox", key = "enableQuestStarterAlert", default = true,
-            labelKey = "SETTING_QUEST_STARTER_ALERT", tipKey = "SETTING_QUEST_STARTER_ALERT_TIP", fallback = "Quest-starter item alert",
-        },
-        {
-            kind = "checkbox", key = "showClassColorsAndIcons", default = true,
-            labelKey = "SETTING_CLASS_FRAMES", tipKey = "SETTING_CLASS_FRAMES_TIP", fallback = "Class colors & icons for PCs",
-            onChange = function()
-                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
-            end,
-        },
-        {
-            kind = "checkbox", key = "useGridPartyFrames", default = true,
-            labelKey = "SETTING_GRID_PARTY", tipKey = "SETTING_GRID_PARTY_TIP", fallback = "Raid-Style Grid Party Frames",
-            onChange = function()
-                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
-            end,
-        },
-        {
-            kind = "checkbox", key = "gridPartyLocked", default = true,
-            labelKey = "SETTING_GRID_LOCKED", tipKey = "SETTING_GRID_LOCKED_TIP", fallback = "Lock Grid Party Frame position",
-            onChange = function()
-                if FP.RefreshPartyGridLock then FP:RefreshPartyGridLock() end
-            end,
-        },
-        {
-            kind = "checkbox", key = "gridPartyShowSolo", default = false,
-            labelKey = "SETTING_GRID_SOLO", tipKey = "SETTING_GRID_SOLO_TIP", fallback = "Show Grid Frame when Solo (Test)",
-            onChange = function()
-                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
-            end,
-        },
-        {
-            kind = "slider", key = "gridPartyScale", default = 1.0, min = 0.70, max = 1.50, step = 0.05, fmt = "%.2fx",
-            labelKey = "SETTING_GRID_SCALE", tipKey = "SETTING_GRID_SCALE_TIP", fallback = "Grid Party Scale",
-            onChange = function(v)
-                if FP.SetPartyGridScale then FP:SetPartyGridScale(v) end
-            end,
-        },
-        {
-            kind = "locale", key = "locale", labelKey = "SETTING_LANGUAGE", fallback = "Language",
-        },
     },
     nav = {
+        {
+            kind = "button", key = "openDungeonGuideBtn",
+            labelKey = "SETTING_DUNGEON_OPEN", tipKey = "SETTING_DUNGEON_OPEN_TIP", fallback = "Open Dungeon & Boss Guide",
+            onClick = function()
+                if FP.ToggleDungeonGuide then FP:ToggleDungeonGuide() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "enableDungeonGuide", default = true,
+            labelKey = "SETTING_DUNGEON_GUIDE", tipKey = "SETTING_DUNGEON_GUIDE_TIP", fallback = "Auto-open Boss Guide in dungeons & raids",
+            onChange = function()
+                if FP.OnDungeonGuideSettingChanged then FP:OnDungeonGuideSettingChanged() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "dungeonGuideFirstTimeOnly", default = true,
+            labelKey = "SETTING_DUNGEON_FIRST_TIME_ONLY", tipKey = "SETTING_DUNGEON_FIRST_TIME_ONLY_TIP", fallback = "Open only first time entering a dungeon",
+            onChange = function()
+                if FP.OnDungeonGuideSettingChanged then FP:OnDungeonGuideSettingChanged() end
+            end,
+        },
         {
             kind = "checkbox", key = "enableHighlights", default = true,
             labelKey = "SETTING_HIGHLIGHTS", tipKey = "SETTING_HIGHLIGHTS_TIP", fallback = "Highlight quest NPCs & zones",
@@ -1640,7 +1667,51 @@ local SETTINGS_CONTROLS = {
             end,
         },
     },
+    party = {
+        {
+            kind = "checkbox", key = "showClassColorsAndIcons", default = true,
+            labelKey = "SETTING_CLASS_FRAMES", tipKey = "SETTING_CLASS_FRAMES_TIP", fallback = "Class colors & icons for PCs",
+            onChange = function()
+                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "useGridPartyFrames", default = true,
+            labelKey = "SETTING_GRID_PARTY", tipKey = "SETTING_GRID_PARTY_TIP", fallback = "Raid-Style Grid Party Frames",
+            onChange = function()
+                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "gridPartyLocked", default = true,
+            labelKey = "SETTING_GRID_LOCKED", tipKey = "SETTING_GRID_LOCKED_TIP", fallback = "Lock Grid Party Frame position",
+            onChange = function()
+                if FP.RefreshPartyGridLock then FP:RefreshPartyGridLock() end
+            end,
+        },
+        {
+            kind = "checkbox", key = "gridPartyShowSolo", default = false,
+            labelKey = "SETTING_GRID_SOLO", tipKey = "SETTING_GRID_SOLO_TIP", fallback = "Show Grid Frame when Solo (Test)",
+            onChange = function()
+                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
+            end,
+        },
+        {
+            kind = "slider", key = "gridPartyScale", default = 1.0, min = 0.70, max = 1.50, step = 0.05, fmt = "%.2fx",
+            labelKey = "SETTING_GRID_SCALE", tipKey = "SETTING_GRID_SCALE_TIP", fallback = "Grid Party Scale",
+            onChange = function(v)
+                if FP.SetPartyGridScale then FP:SetPartyGridScale(v) end
+            end,
+        },
+    },
     prof = {
+        {
+            kind = "button", key = "openProfAdvisorBtn",
+            labelKey = "SETTING_PROF_OPEN", tipKey = "SETTING_PROF_OPEN_TIP", fallback = "Open Profession Advisor",
+            onClick = function()
+                if FP.ToggleProfessionAdvisor then FP:ToggleProfessionAdvisor() end
+            end,
+        },
         {
             kind = "checkbox", key = "enableProfessionAdvisor", default = true,
             labelKey = "SETTING_PROF_ADVISOR", tipKey = "SETTING_PROF_ADVISOR_TIP", fallback = "Profession Skill Advisor",
@@ -1770,40 +1841,6 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
-            kind = "checkbox", key = "enableDungeonGuide", default = true,
-            labelKey = "SETTING_DUNGEON_GUIDE", tipKey = "SETTING_DUNGEON_GUIDE_TIP", fallback = "Auto-open Boss Guide in dungeons & raids",
-            onChange = function()
-                if FP.OnDungeonGuideSettingChanged then FP:OnDungeonGuideSettingChanged() end
-            end,
-        },
-        {
-            kind = "checkbox", key = "dungeonGuideFirstTimeOnly", default = true,
-            labelKey = "SETTING_DUNGEON_FIRST_TIME_ONLY", tipKey = "SETTING_DUNGEON_FIRST_TIME_ONLY_TIP", fallback = "Open only first time entering a dungeon",
-            onChange = function()
-                if FP.OnDungeonGuideSettingChanged then FP:OnDungeonGuideSettingChanged() end
-            end,
-        },
-        {
-            kind = "checkbox", key = "showMinimapButton", default = true,
-            labelKey = "SETTING_MINIMAP_BTN", tipKey = "SETTING_MINIMAP_BTN_TIP", fallback = "Show Minimap icon",
-            onChange = function()
-                if FP.RefreshMinimapButton then FP:RefreshMinimapButton() end
-            end,
-        },
-        {
-            kind = "theme", key = "uiTheme", labelKey = "SETTING_UI_THEME", tipKey = "SETTING_UI_THEME_TIP", fallback = "Color theme",
-        },
-        {
-            kind = "checkbox", key = "locked", default = false,
-            labelKey = "SETTING_LOCK_FRAMES", tipKey = "SETTING_LOCK_FRAMES_TIP", fallback = "Lock frames",
-            onChange = function(checked)
-                SetBoolSetting("arrowLocked", checked)
-                UpdateLockVisual(lockBtn)
-                if FP.RefreshArrowLockVisual then FP:RefreshArrowLockVisual() end
-                if FP.RefreshBuffAdvisor then FP:RefreshBuffAdvisor() end
-            end,
-        },
-        {
             kind = "slider", key = "buffExpiringSeconds", default = 120, min = 30, max = 300, step = 15, integer = true, fmt = "%ds",
             labelKey = "SETTING_BUFF_EXPIRING_SEC", tipKey = "SETTING_BUFF_EXPIRING_SEC_TIP", fallback = "Expiring buff warning threshold",
             onChange = function()
@@ -1817,6 +1854,8 @@ local SETTINGS_CONTROLS = {
                 if FP.ApplyBuffAdvisorScale then FP:ApplyBuffAdvisorScale() end
             end,
         },
+    },
+    rotation = {
         {
             kind = "checkbox", key = "enableRotationAdvisor", default = true,
             labelKey = "SETTING_ROTATION_ADVISOR", tipKey = "SETTING_ROTATION_ADVISOR_TIP", fallback = "Spell Rotation Advisor HUD",
@@ -1843,13 +1882,6 @@ local SETTINGS_CONTROLS = {
             labelKey = "SETTING_ROTATION_MODE", tipKey = "SETTING_ROTATION_MODE_TIP", fallback = "Rotation visibility",
         },
         {
-            kind = "button", key = "openRotationEditor",
-            labelKey = "SETTING_ROTATION_EDITOR", tipKey = "SETTING_ROTATION_EDITOR_TIP", fallback = "Personalizza Rotazione Spell...",
-            onClick = function()
-                if FP.ToggleRotationEditor then FP:ToggleRotationEditor() end
-            end,
-        },
-        {
             kind = "slider", key = "rotationScale", default = 1.0, min = 0.60, max = 1.60, step = 0.05, fmt = "%.2fx",
             labelKey = "SETTING_ROTATION_SCALE", tipKey = "SETTING_ROTATION_SCALE_TIP", fallback = "Spell Rotation scale",
             onChange = function()
@@ -1863,6 +1895,15 @@ local SETTINGS_CONTROLS = {
                 if FP.RefreshRotationAdvisor then FP:RefreshRotationAdvisor() end
             end,
         },
+        {
+            kind = "button", key = "resetRotationPosBtn",
+            labelKey = "SETTING_ROTATION_RESET", tipKey = "SETTING_ROTATION_RESET_TIP", fallback = "Reset Rotation HUD Position",
+            onClick = function()
+                if FP.ResetRotationAdvisorPos then FP:ResetRotationAdvisorPos() end
+            end,
+        },
+    },
+    dispel = {
         {
             kind = "checkbox", key = "enableDispelAlert", default = true,
             labelKey = "SETTING_DISPEL_ALERT", tipKey = "SETTING_DISPEL_ALERT_TIP", fallback = "Dispel Alert HUD",
@@ -1900,10 +1941,10 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
-            kind = "slider", key = "trackerScale", default = 1.0, min = 0.50, max = 2.00, step = 0.05, fmt = "%.2fx",
-            labelKey = "SETTING_TRACKER_SCALE", tipKey = "SETTING_TRACKER_SCALE_TIP", fallback = "Tracker scale",
-            onChange = function()
-                FP:ApplyTrackerScale()
+            kind = "button", key = "resetDispelPosBtn",
+            labelKey = "SETTING_DISPEL_RESET", tipKey = "SETTING_DISPEL_RESET_TIP", fallback = "Reset Dispel Alert Position",
+            onClick = function()
+                if FP.ResetDispelAlertPos then FP:ResetDispelAlertPos() end
             end,
         },
     },
@@ -1911,9 +1952,11 @@ local SETTINGS_CONTROLS = {
 
 local isRefreshingSettings = false
 local settingsWidgets = {}
+local sidebarHeaders = {}
 local tabButtons = {}
 local tabPanels = {}
 local panelHeights = {}
+local panelBaseHeights = {}
 local activeTabId = "general"
 
 local function AttachSettingTooltip(widget, def)
@@ -2171,7 +2214,7 @@ local function CreateDropdownRow(parent, def, yOffset)
     return holder
 end
 
-local function UpdateTabVisuals()
+local function UpdateTabVisuals(keepScroll)
     for _, tab in ipairs(SETTINGS_TABS) do
         local btn = tabButtons[tab.id]
         local panel = tabPanels[tab.id]
@@ -2181,13 +2224,18 @@ local function UpdateTabVisuals()
         end
         if btn then
             if active then
-                btn:SetBackdropColor(ACCENT.r * 0.16, ACCENT.g * 0.16, ACCENT.b * 0.16, 0.95)
+                btn:SetBackdropColor(ACCENT.r * 0.22, ACCENT.g * 0.22, ACCENT.b * 0.22, 0.96)
                 btn:SetBackdropBorderColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.95)
                 btn.label:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
+                if btn.stripe then
+                    btn.stripe:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 1)
+                    btn.stripe:Show()
+                end
             else
-                btn:SetBackdropColor(0.11, 0.12, 0.16, 0.90)
-                btn:SetBackdropBorderColor(0.26, 0.28, 0.34, 0.90)
-                btn.label:SetTextColor(0.82, 0.84, 0.88, 1)
+                btn:SetBackdropColor(0.09, 0.10, 0.14, 0.85)
+                btn:SetBackdropBorderColor(0.22, 0.24, 0.30, 0.7)
+                btn.label:SetTextColor(0.84, 0.86, 0.90, 1)
+                if btn.stripe then btn.stripe:Hide() end
             end
         end
     end
@@ -2205,14 +2253,35 @@ local function UpdateTabVisuals()
     if sb then
         if needsScroll then sb:Show() else sb:Hide() end
     end
-    settingsScroll:SetVerticalScroll(0)
+    if not keepScroll then
+        settingsScroll:SetVerticalScroll(0)
+    end
 end
 
 local function SelectSettingsTab(tabId)
     if tabPanels[tabId] then
         activeTabId = tabId
-        UpdateTabVisuals()
+        UpdateTabVisuals(false)
+        if FP.OnSettingsTabSelected then
+            FP:OnSettingsTabSelected(tabId)
+        end
     end
+end
+
+function FP:SetSettingsTabHeight(tabId, totalHeight)
+    if tabId and panelHeights[tabId] ~= nil and type(totalHeight) == "number" then
+        panelHeights[tabId] = totalHeight
+        if tabPanels[tabId] then
+            tabPanels[tabId]:SetHeight(totalHeight)
+        end
+        if activeTabId == tabId then
+            UpdateTabVisuals(true)
+        end
+    end
+end
+
+function FP:GetSettingsRotationSlot()
+    return tabPanels["rotation"], panelBaseHeights["rotation"] or 240, settingsFrame, activeTabId
 end
 
 local function PopulateTabControls(panel, tabId, widgetStore)
@@ -2242,35 +2311,58 @@ local function PopulateTabControls(panel, tabId, widgetStore)
     return math.abs(y) + 12
 end
 
-for i, tab in ipairs(SETTINGS_TABS) do
-    local btn = CreateFrame("Button", nil, settingsFrame, "BackdropTemplate")
-    btn:SetSize(107, 24)
-    btn:SetPoint("TOPLEFT", settingsFrame, "TOPLEFT", 14 + (i - 1) * 113, -44)
-    btn:SetBackdrop({
-        bgFile   = "Interface\\Buttons\\WHITE8x8",
-        edgeFile = "Interface\\Buttons\\WHITE8x8",
-        edgeSize = 1,
-    })
-    local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    lbl:SetPoint("LEFT", 4, 0)
-    lbl:SetPoint("RIGHT", -4, 0)
-    lbl:SetJustifyH("CENTER")
-    lbl:SetWordWrap(false)
-    btn.label = lbl
-    btn:SetScript("OnClick", function()
-        SelectSettingsTab(tab.id)
-    end)
-    tabButtons[tab.id] = btn
+do
+    local sy = -8
+    local prevSec = nil
+    for _, tab in ipairs(SETTINGS_TABS) do
+        if tab.section ~= prevSec then
+            if prevSec ~= nil then sy = sy - 8 end
+            prevSec = tab.section
+            local hdr = settingsSidebar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            hdr:SetPoint("TOPLEFT", settingsSidebar, "TOPLEFT", 10, sy)
+            hdr:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.95)
+            sidebarHeaders[tab.section] = hdr
+            sy = sy - 16
+        end
 
-    local panel = CreateFrame("Frame", nil, settingsScrollChild)
-    panel:SetPoint("TOPLEFT", settingsScrollChild, "TOPLEFT", 0, 0)
-    panel:SetPoint("TOPRIGHT", settingsScrollChild, "TOPRIGHT", 0, 0)
-    panel:Hide()
-    tabPanels[tab.id] = panel
+        local btn = CreateFrame("Button", nil, settingsSidebar, "BackdropTemplate")
+        btn:SetSize(160, 26)
+        btn:SetPoint("TOPLEFT", settingsSidebar, "TOPLEFT", 7, sy)
+        btn:SetBackdrop({
+            bgFile   = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Buttons\\WHITE8x8",
+            edgeSize = 1,
+        })
+        local stripe = btn:CreateTexture(nil, "ARTWORK")
+        stripe:SetWidth(3)
+        stripe:SetPoint("TOPLEFT", 1, -2)
+        stripe:SetPoint("BOTTOMLEFT", 1, 2)
+        stripe:Hide()
+        btn.stripe = stripe
 
-    local contentH = PopulateTabControls(panel, tab.id, settingsWidgets)
-    panel:SetHeight(contentH)
-    panelHeights[tab.id] = contentH
+        local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        lbl:SetPoint("LEFT", 9, 0)
+        lbl:SetPoint("RIGHT", -5, 0)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetWordWrap(false)
+        btn.label = lbl
+        btn:SetScript("OnClick", function()
+            SelectSettingsTab(tab.id)
+        end)
+        tabButtons[tab.id] = btn
+        sy = sy - 30
+
+        local panel = CreateFrame("Frame", nil, settingsScrollChild)
+        panel:SetPoint("TOPLEFT", settingsScrollChild, "TOPLEFT", 0, 0)
+        panel:SetPoint("TOPRIGHT", settingsScrollChild, "TOPRIGHT", 0, 0)
+        panel:Hide()
+        tabPanels[tab.id] = panel
+
+        local contentH = PopulateTabControls(panel, tab.id, settingsWidgets)
+        panel:SetHeight(contentH)
+        panelHeights[tab.id] = contentH
+        panelBaseHeights[tab.id] = contentH
+    end
 end
 UpdateTabVisuals()
 
@@ -2500,16 +2592,21 @@ function FP:RefreshSettingsUI()
             item.cat.name = newLabel
         end
     end
+    if sidebarHeaders.settings then
+        sidebarHeaders.settings:SetText(L["CFG_SEC_SETTINGS"] or "IMPOSTAZIONI")
+        sidebarHeaders.settings:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.95)
+    end
+    if sidebarHeaders.advisors then
+        sidebarHeaders.advisors:SetText(L["CFG_SEC_ADVISORS"] or "ADVISOR")
+        sidebarHeaders.advisors:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.95)
+    end
     for _, tab in ipairs(SETTINGS_TABS) do
         local btn = tabButtons[tab.id]
         if btn and btn.label then
             btn.label:SetText(L[tab.labelKey] or tab.fallback)
-            if self.FitButtonToText then
-                self:FitButtonToText(btn, 107, 10, btn.label, 107)
-            end
         end
     end
-    UpdateTabVisuals()
+    UpdateTabVisuals(true)
 
     settingsImportBtn:SetText(L["IMPORT_BUTTON"] or "Import Route")
     settingsDefaultsBtn:SetText(L["CFG_RESET_DEFAULTS"] or "Default Config")

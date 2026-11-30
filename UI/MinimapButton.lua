@@ -232,9 +232,9 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
             end,
         },
 
-        -- Section 2: Widget & HUD a Schermo
+        -- Section 2: Toggle rapidi HUD a schermo
         {
-            text = L["MINIMAP_MENU_SEC_WIDGETS"] or "WIDGET & HUD ATTIVI",
+            text = L["MINIMAP_MENU_SEC_WIDGETS"] or "HUD ATTIVI (ON / OFF)",
             isHeader = true,
         },
         {
@@ -248,12 +248,6 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
             checked = function() return GetSettings().enableRotationAdvisor ~= false end,
             keepOpen = true,
             func = ToggleRotationAdvisorSetting,
-        },
-        {
-            text = L["MINIMAP_MENU_ROTATION_EDIT"] or "Personalizza Rotazione...",
-            func = function()
-                if FP.ToggleRotationEditor then FP:ToggleRotationEditor() end
-            end,
         },
         {
             text = L["MINIMAP_MENU_DISPEL"] or "Avviso Dispel Debuff",
@@ -282,9 +276,9 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
             end,
         },
 
-        -- Section 3: Configurazioni & Aiuto
+        -- Section 3: Impostazioni & Configurazione per Advisor
         {
-            text = L["MINIMAP_MENU_SEC_CONFIG"] or "CONFIGURAZIONE",
+            text = L["MINIMAP_MENU_SEC_CONFIG"] or "IMPOSTAZIONI & ADVISOR",
             isHeader = true,
         },
         {
@@ -298,15 +292,27 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
             end,
         },
         {
-            text = L["MINIMAP_MENU_CFG_PROF"] or "Configura Professioni...",
+            text = L["MINIMAP_MENU_CFG_ROTATION"] or "Advisor: Rotazione & Custom...",
+            func = function()
+                if FP.ToggleSettingsFrame then FP:ToggleSettingsFrame("rotation") end
+            end,
+        },
+        {
+            text = L["MINIMAP_MENU_CFG_BUFFS"] or "Advisor: Buff...",
+            func = function()
+                if FP.ToggleSettingsFrame then FP:ToggleSettingsFrame("buffs") end
+            end,
+        },
+        {
+            text = L["MINIMAP_MENU_CFG_PROF"] or "Advisor: Professioni...",
             func = function()
                 if FP.ToggleSettingsFrame then FP:ToggleSettingsFrame("prof") end
             end,
         },
         {
-            text = L["MINIMAP_MENU_CFG_BUFFS"] or "Configura Buff & Interfaccia...",
+            text = L["MINIMAP_MENU_CFG_DISPEL"] or "Advisor: Dispel...",
             func = function()
-                if FP.ToggleSettingsFrame then FP:ToggleSettingsFrame("buffs") end
+                if FP.ToggleSettingsFrame then FP:ToggleSettingsFrame("dispel") end
             end,
         },
         {
@@ -325,7 +331,7 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
         },
     }
 
-    self:ShowPopupMenu(owner, "TOPRIGHT", "BOTTOMLEFT", -4, 4, 245, items)
+    self:ShowPopupMenu(owner, "TOPRIGHT", "BOTTOMLEFT", -4, 4, 258, items)
 end
 
 local isDragging = false
