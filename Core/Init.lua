@@ -615,28 +615,36 @@ local function CacheObservedCooldown(spellID, spellName, dur)
 end
 
 local function ReadCooldownForID(queryID, spellName, now)
-    if not queryID then return 0, 0 end
+    if not queryID then return 0, 0, false end
     if C_Spell and C_Spell.GetSpellCooldown then
-        local cd = SafeCall(C_Spell.GetSpellCooldown, queryID)
-        if type(cd) == "table" and IsSafeNum(cd.startTime) and IsSafeNum(cd.duration) then
-            local s = cd.startTime or 0
-            local d = cd.duration or 0
-            local onGCDKnown = IsAccessible(cd.isOnGCD) and (type(cd.isOnGCD) == "boolean")
-            local isReal = (onGCDKnown and cd.isOnGCD == false and d > 0)
-                or ((not onGCDKnown or cd.isOnGCD == nil) and d > 1.5)
-            if isReal and s > 0 then
-                CacheObservedCooldown(queryID, spellName, d)
-                return math.max(0, (s + d) - now), d
+        local okC, cd = pcall(C_Spell.GetSpellCooldown, queryID)
+        if okC and type(cd) == "table" then
+            if IsSecret(cd.startTime) or IsSecret(cd.duration) or IsSecret(cd.isEnabled) then
+                return 0, 0, true
+            end
+            if IsSafeNum(cd.startTime) and IsSafeNum(cd.duration) then
+                local s = cd.startTime or 0
+                local d = cd.duration or 0
+                local onGCDKnown = IsAccessible(cd.isOnGCD) and (type(cd.isOnGCD) == "boolean")
+                local isReal = (onGCDKnown and cd.isOnGCD == false and d > 0)
+                    or ((not onGCDKnown or cd.isOnGCD == nil) and d > 1.5)
+                if isReal and s > 0 then
+                    CacheObservedCooldown(queryID, spellName, d)
+                    return math.max(0, (s + d) - now), d, false
+                end
             end
         end
     elseif GetSpellCooldown then
-        local s, d = SafeCall(GetSpellCooldown, queryID)
-        if IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
+        local okC, s, d = pcall(GetSpellCooldown, queryID)
+        if okC and (IsSecret(s) or IsSecret(d)) then
+            return 0, 0, true
+        end
+        if okC and IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
             CacheObservedCooldown(queryID, spellName, d)
-            return math.max(0, (s + d) - now), d
+            return math.max(0, (s + d) - now), d, false
         end
     end
-    return 0, 0
+    return 0, 0, false
 end
 
 local function RecordSpellCastCooldown(spellID, spellNameArg)
@@ -694,19 +702,29 @@ local function GetAccurateSpellCooldown(spellID, extraArg)
 
     local durationObj = nil
     if C_Spell and C_Spell.GetSpellCooldownDuration then
-        local okObj, obj = pcall(C_Spell.GetSpellCooldownDuration, queryID, true)
+        local okObj, obj = pcall(C_Spell.GetSpellCooldownDuration, queryID)
+        if (not okObj or not obj) then
+            okObj, obj = pcall(C_Spell.GetSpellCooldownDuration, queryID, true)
+        end
+        if (not okObj or not obj) and queryID ~= spellID then
+            okObj, obj = pcall(C_Spell.GetSpellCooldownDuration, spellID)
+        end
         if okObj and obj then durationObj = obj end
     end
 
-    local remaining, dur = ReadCooldownForID(queryID, spellName, now)
+    local remaining, dur, apiWasSecret = ReadCooldownForID(queryID, spellName, now)
     if remaining <= 0 and queryID ~= spellID then
-        remaining, dur = ReadCooldownForID(spellID, spellName, now)
+        local r2, d2, sec2 = ReadCooldownForID(spellID, spellName, now)
+        remaining, dur = r2, d2
+        apiWasSecret = apiWasSecret or sec2
     end
 
     -- Fallback by spell name (handles custom/rank spellID differences)
     if remaining <= 0 and GetSpellCooldown and IsSafeStr(spellName) then
-        local s, d = SafeCall(GetSpellCooldown, spellName)
-        if IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
+        local okC, s, d = pcall(GetSpellCooldown, spellName)
+        if okC and (IsSecret(s) or IsSecret(d)) then
+            apiWasSecret = true
+        elseif okC and IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
             remaining = math.max(0, (s + d) - now)
             dur = d
             CacheObservedCooldown(spellID, spellName, d)
@@ -731,8 +749,10 @@ local function GetAccurateSpellCooldown(spellID, extraArg)
     if remaining <= 0 and GetActionCooldown then
         local slot = FP:GetSpellActionSlot(spellID)
         if slot then
-            local s, d = SafeCall(GetActionCooldown, slot)
-            if IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
+            local okA, s, d = pcall(GetActionCooldown, slot)
+            if okA and (IsSecret(s) or IsSecret(d)) then
+                apiWasSecret = true
+            elseif okA and IsSafeNum(s) and IsSafeNum(d) and d > 1.5 and s > 0 then
                 remaining = math.max(0, (s + d) - now)
                 dur = d
                 CacheObservedCooldown(spellID, spellName, d)
@@ -764,14 +784,21 @@ local function GetAccurateSpellCooldown(spellID, extraArg)
     end
 
     local isReady = (remaining <= 0.15)
+    local durationIsSecret = apiWasSecret
+    if C_Secrets and C_Secrets.ShouldSpellCooldownBeSecret then
+        local sc = SafeCall(C_Secrets.ShouldSpellCooldownBeSecret, queryID)
+        if sc == true then durationIsSecret = true end
+    end
     if isReady and durationObj and durationObj.IsZero then
         local okZ, z = pcall(durationObj.IsZero, durationObj)
-        if okZ and IsAccessible(z) and z == false then
+        if okZ and IsSecret(z) then
+            durationIsSecret = true
+        elseif okZ and IsAccessible(z) and z == false then
             isReady = false
         end
     end
 
-    return remaining, dur, isReady, durationObj
+    return remaining, dur, isReady, durationObj, durationIsSecret
 end
 
 local function IsSpellHelpfulCompat(spellID)

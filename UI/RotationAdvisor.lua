@@ -198,11 +198,11 @@ local function RebuildSpellbookCache()
 end
 
 local function GetSpellCooldownCompat(spellID)
-    if not spellID then return 0, 0, true, nil end
+    if not spellID then return 0, 0, true, nil, false end
     if FP.GetSpellCooldown then
         return FP.GetSpellCooldown(spellID)
     end
-    return 0, 0, true, nil
+    return 0, 0, true, nil, false
 end
 
 local function IsSpellUsableCompat(spellID)
@@ -687,9 +687,14 @@ local combatTrackedSealUntil = 0
 local lastConfirmedSealUntil = 0
 local observedSealDuration = 30.0
 local lastKnownSealMatchedAt = 0
+local lastKnownSealExp = 0
 local hadLiveSealBeforeJudgement = false
 local sealConsumedByJudgement = nil
 local pendingJudgementVerifyAt = 0
+local tocVersion = GetBuildInfo and select(4, SafeCall(GetBuildInfo)) or nil
+local judgementRequiresSeal = (type(tocVersion) == "number" and tocVersion >= 20000 and tocVersion < 30000) and true or nil
+local cachedPaladinSeals = nil
+local cachedJudgementSpell = nil
 local lastRecommendedSealTime = 0
 local lastRecommendedSealID = nil
 local trackedPaladinCDs = {}
@@ -716,6 +721,11 @@ local function IsPaladinSealSpellOrBuff(name, sid, extraIDs, extraNames, icon, e
             or low:find("furia retta", 1, true)
             or low:find("blessing", 1, true)
             or low:find("benedizione", 1, true)
+            or low:find("judgement", 1, true)
+            or low:find("judgment", 1, true)
+            or low:find("giudizio", 1, true)
+            or low:find("sacred shield", 1, true)
+            or low:find("scudo sacro", 1, true)
         then
             return false
         end
@@ -901,6 +911,7 @@ local function IsPaladinSealActive(knownSeals)
 
     if matchedLive then
         lastKnownSealMatchedAt = now
+        lastKnownSealExp = matchedExp or 0
         if matchedDur >= 60 then
             observedSealDuration = matchedDur
         elseif matchedDur == 0 and matchedExp == 0 then
@@ -911,6 +922,7 @@ local function IsPaladinSealActive(knownSeals)
         lastConfirmedSealUntil = (matchedExp > now) and matchedExp or (now + observedSealDuration)
         combatTrackedSealUntil = math.max(combatTrackedSealUntil, lastConfirmedSealUntil)
         if pendingJudgementVerifyAt > 0 and now >= pendingJudgementVerifyAt then
+            -- Seal stayed active well after Judgement -> Judgement does NOT consume Seals on this build
             sealConsumedByJudgement = false
             pendingJudgementVerifyAt = 0
             hadLiveSealBeforeJudgement = false
@@ -918,19 +930,67 @@ local function IsPaladinSealActive(knownSeals)
         return true
     end
 
+    -- Empirically learn whether Judgement requires an active Seal on this client (TBC/Classic = true, WotLK+ = false)
+    local jSpell = cachedJudgementSpell
+    if not aurasRestricted and jSpell then
+        local jUsable, jNoMana = IsSpellUsableCompat(jSpell)
+        if jUsable == false and not jNoMana then
+            judgementRequiresSeal = true
+        elseif jUsable == true and sealConsumedByJudgement ~= false then
+            -- Only mark false if we aren't inside post-cast grace of a freshly cast Seal
+            if activeSealGraceUntil <= now then
+                judgementRequiresSeal = false
+            end
+        end
+    end
+
     if aurasRestricted then
+        -- In TBC/Classic combat, Blizzard's Judgement usability tells us in real time whether a Seal is active even when auras are secret
+        if judgementRequiresSeal == true and jSpell then
+            local jUsable, jNoMana = IsSpellUsableCompat(jSpell)
+            if jUsable == true or jNoMana == true then
+                combatTrackedSealUntil = math.max(combatTrackedSealUntil, now + math.min(observedSealDuration, 30.0))
+                return true
+            elseif jUsable == false and not jNoMana and activeSealGraceUntil <= now then
+                combatTrackedSealUntil = 0
+                lastConfirmedSealUntil = 0
+                return false
+            end
+        end
         return (combatTrackedSealUntil > now) or (lastConfirmedSealUntil > now) or (activeSealGraceUntil > now)
     end
 
     -- Auras are readable and no Seal buff was found:
     if pendingJudgementVerifyAt > 0 and now >= pendingJudgementVerifyAt then
-        if hadLiveSealBeforeJudgement and sealConsumedByJudgement ~= false then
+        -- Only infer Judgement-consumes-Seal if the Seal wasn't already expiring naturally (< 1.5s left)
+        if hadLiveSealBeforeJudgement and sealConsumedByJudgement ~= false and (lastKnownSealExp == 0 or (lastKnownSealExp - now) > 1.5) then
             sealConsumedByJudgement = true
         end
         pendingJudgementVerifyAt = 0
         hadLiveSealBeforeJudgement = false
     end
     return (activeSealGraceUntil > now)
+end
+
+local function ResolvePaladinSealSpells()
+    local sealRighteous = FindBestSpellInRanks({ 864, 20154, 21084, 20287, 20288, 20289, 20290, 20291, 20292, 20293, 27155 }, { "Seal of Righteousness", "Sigillo dell'Integrità", "Sigillo d'Integrità", "Sigillo della Rettitudine", "Sigillo di Rettitudine" })
+    local sealFury      = FindBestSpellInRanks({}, { "Seal of Fury", "Sigillo della Furia", "Sigillo di Furia" })
+    local sealCommand   = FindBestSpellInRanks({ 20375, 20915, 20918, 20919, 20920, 27170 }, { "Seal of Command", "Sigillo del Comando" })
+    local sealVengeance = FindBestSpellInRanks({ 31801, 53736, 348704, 31892, 53720 }, { "Seal of Vengeance", "Seal of Truth", "Seal of Corruption", "Seal of Blood", "Seal of the Martyr" })
+    local sealWisdom    = FindBestSpellInRanks({ 20165, 20356, 20357, 27166 }, { "Seal of Wisdom", "Sigillo della Saggezza" })
+    local sealCrusader  = FindBestSpellInRanks({ 20305, 20306, 20307, 20308, 20162, 20309, 27158 }, { "Seal of the Crusader", "Sigillo del Crociato" })
+    cachedPaladinSeals = { sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader }
+    cachedJudgementSpell = FindBestSpellInRanks({ 20271, 53408, 53407, 440677 }, { "Judgement", "Judgement of Light", "Judgement of Wisdom", "Giudizio", "Giudizio della Luce", "Giudizio della Saggezza" })
+    return sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, cachedJudgementSpell
+end
+
+local function SyncPaladinSealPassive()
+    local _, pCls = UnitClass and SafeCall(UnitClass, "player")
+    if pCls ~= "PALADIN" then return end
+    if not cachedPaladinSeals then
+        ResolvePaladinSealSpells()
+    end
+    IsPaladinSealActive(cachedPaladinSeals)
 end
 
 local function BuildRotation(ctx)
@@ -940,7 +1000,7 @@ local function BuildRotation(ctx)
     local function AddCandidate(spellID, badge, reason, opts)
         if not spellID then return end
         opts = opts or {}
-        local remaining, dur, isReady, durationObj = GetSpellCooldownCompat(spellID)
+        local remaining, dur, isReady, durationObj, cdIsSecret = GetSpellCooldownCompat(spellID)
         local usable, noMana = IsSpellUsableCompat(spellID)
         if opts.requireUsable and (not usable or noMana) then
             return
@@ -973,6 +1033,7 @@ local function BuildRotation(ctx)
             remaining   = effRem,
             duration    = effDur,
             durationObj = durationObj,
+            cdIsSecret  = cdIsSecret and true or false,
             usable      = usable,
             noMana      = noMana,
             inRange     = inRange,
@@ -1016,14 +1077,9 @@ local function BuildRotation(ctx)
         local isRet  = (not isProt) and ((ctx.tabIdx == 3) or isRetLean or HasTalent("seal of command", "crusader strike", "divine storm", "vengeance", "conviction"))
         local isHoly = (not isProt) and (not isRet) and ((ctx.tabIdx == 1) or HasTalent("holy shock", "illumination", "divine favor"))
 
-        local sealRighteous = FindBestSpellInRanks({ 864, 20154, 21084, 20287, 20288, 20289, 20290, 20291, 20292, 20293, 27155 }, { "Seal of Righteousness", "Sigillo dell'Integrità", "Sigillo della Rettitudine", "Sigillo di Rettitudine" })
-        local sealFury      = FindBestSpellInRanks({}, { "Seal of Fury", "Sigillo della Furia", "Sigillo di Furia" })
-        local sealCommand   = FindBestSpellInRanks({ 20375, 20915, 20918, 20919, 20920, 27170 }, { "Seal of Command", "Sigillo del Comando" })
-        local sealVengeance = FindBestSpellInRanks({ 31801, 53736, 348704, 31892, 53720 }, { "Seal of Vengeance", "Seal of Truth", "Seal of Corruption", "Seal of Blood", "Seal of the Martyr" })
-        local sealWisdom    = FindBestSpellInRanks({ 20165, 20356, 20357, 27166 }, { "Seal of Wisdom", "Sigillo della Saggezza" })
-        local sealCrusader  = FindBestSpellInRanks({ 20305, 20306, 20307, 20308, 20162, 20309, 27158 }, { "Seal of the Crusader", "Sigillo del Crociato" })
+        local sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, judgement = ResolvePaladinSealSpells()
 
-        local activeSeal = IsPaladinSealActive({ sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader })
+        local activeSeal = IsPaladinSealActive(cachedPaladinSeals)
 
         local holyStrike       = FindBestSpellInRanks({ 680, 10332 }, { "Holy Strike", "Colpo Sacro", "Assalto Sacro" })
         local holyShield       = FindBestSpellInRanks({ 20925, 20927, 20928, 27179, 48952 }, { "Holy Shield", "Scudo Sacro" })
@@ -1032,7 +1088,6 @@ local function BuildRotation(ctx)
         local avengersShield   = FindBestSpellInRanks({ 31935, 31589, 32699, 32700, 48827 }, { "Avenger's Shield", "Scudo del Vendicatore" })
         local crusaderStrike   = FindBestSpellInRanks({ 35395 }, { "Crusader Strike", "Assalto del Crociato" })
         local divineStorm      = FindBestSpellInRanks({ 53385 }, { "Divine Storm", "Tempesta Divina" })
-        local judgement        = FindBestSpellInRanks({ 20271, 53408, 53407, 440677 }, { "Judgement", "Judgement of Light", "Judgement of Wisdom", "Giudizio", "Giudizio della Luce", "Giudizio della Saggezza" })
         local consecrate       = FindBestSpellInRanks({ 26573, 20116, 20922, 20923, 20924, 27173, 48819 }, { "Consecration", "Consacrazione" })
         local hammerOfWrath    = FindBestSpellInRanks({ 24275, 24274, 24239, 27180, 48806 }, { "Hammer of Wrath", "Martello dell'Ira" })
         local exorcism         = FindBestSpellInRanks({ 879, 5614, 5615, 10312, 10313, 10314, 27138, 48801 }, { "Exorcism", "Esorcismo" })
@@ -1902,12 +1957,21 @@ local function ApplyCooldownOrStateVisual(iconTex, cdFrame, timerFs, slotFrame, 
         timerFs:SetText("CD")
         timerFs:Show()
     else
-        if cdFrame.SetHideCountdownNumbers then
-            cdFrame:SetHideCountdownNumbers(true)
-        end
-        cdFrame:Clear()
         timerFs:SetText("")
         timerFs:Hide()
+        if entry.durationObj and cdFrame.SetCooldownFromDurationObject and entry.cdIsSecret then
+            -- Render Blizzard's C++ cooldown spiral + countdown numbers natively in secret combat
+            if cdFrame.SetHideCountdownNumbers then
+                pcall(cdFrame.SetHideCountdownNumbers, cdFrame, false)
+            end
+            local okObj = pcall(cdFrame.SetCooldownFromDurationObject, cdFrame, entry.durationObj)
+            if not okObj then cdFrame:Clear() end
+        else
+            if cdFrame.SetHideCountdownNumbers then
+                cdFrame:SetHideCountdownNumbers(true)
+            end
+            cdFrame:Clear()
+        end
         if entry.inRange == 0 or entry.inRange == false then
             iconTex:SetVertexColor(1.0, 0.4, 0.4)
             slotFrame:SetBackdropBorderColor(1.0, 0.25, 0.25, 1.0)
@@ -1978,6 +2042,7 @@ local function UpdateRotationUI()
     end
 
     if not shouldShow then
+        SyncPaladinSealPassive()
         if rootFrame:IsShown() then rootFrame:Hide() end
         return
     end
@@ -2116,21 +2181,45 @@ local function RecordActionPress(spellID, spellName)
     end
 end
 
+local function RecordActionSlotPress(slot)
+    if type(slot) ~= "number" or not GetActionInfo then return end
+    local aType, aID, aSubType = SafeCall(GetActionInfo, slot)
+    if aSubType == "assistedcombat" or aID == "assistedcombat" then return end
+    if aType == "spell" and type(aID) == "number" then
+        RecordActionPress(aID, GetSpellNameCompat(aID))
+    elseif aType == "macro" and type(aID) == "number" and GetMacroSpell then
+        local mSpell = SafeCall(GetMacroSpell, aID)
+        if type(mSpell) == "number" then
+            RecordActionPress(mSpell, GetSpellNameCompat(mSpell))
+        elseif type(mSpell) == "string" and mSpell ~= "" then
+            RecordActionPress(spellbookByName[string.lower(mSpell)], mSpell)
+        end
+    end
+end
+
 if hooksecurefunc then
     if type(UseAction) == "function" then
         pcall(hooksecurefunc, "UseAction", function(slot)
-            if type(slot) ~= "number" or not GetActionInfo then return end
-            local aType, aID, aSubType = SafeCall(GetActionInfo, slot)
-            if aSubType == "assistedcombat" or aID == "assistedcombat" then return end
-            if aType == "spell" and type(aID) == "number" then
-                RecordActionPress(aID, GetSpellNameCompat(aID))
-            elseif aType == "macro" and type(aID) == "number" and GetMacroSpell then
-                local mSpell = SafeCall(GetMacroSpell, aID)
-                if type(mSpell) == "number" then
-                    RecordActionPress(mSpell, GetSpellNameCompat(mSpell))
-                elseif type(mSpell) == "string" and mSpell ~= "" then
-                    RecordActionPress(spellbookByName[string.lower(mSpell)], mSpell)
-                end
+            RecordActionSlotPress(slot)
+        end)
+    end
+    if type(ActionButtonDown) == "function" then
+        pcall(hooksecurefunc, "ActionButtonDown", function(id)
+            if type(id) ~= "number" then return end
+            local btn = _G["ActionButton" .. id]
+            local slot = (btn and type(btn.action) == "number" and btn.action)
+                or (ActionButton_GetPagedID and btn and SafeCall(ActionButton_GetPagedID, btn))
+                or (((GetActionBarPage and SafeCall(GetActionBarPage) or 1) - 1) * 12 + id)
+            RecordActionSlotPress(slot)
+        end)
+    end
+    if type(MultiActionBarButtonDown) == "function" then
+        pcall(hooksecurefunc, "MultiActionBarButtonDown", function(bar, id)
+            if type(bar) ~= "string" or type(id) ~= "number" then return end
+            local btn = _G[bar .. "Button" .. id]
+            local slot = btn and btn.action
+            if type(slot) == "number" then
+                RecordActionSlotPress(slot)
             end
         end)
     end
@@ -2293,6 +2382,13 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, arg5)
     if event == "SPELLS_CHANGED" or event == "LEARNED_SPELL_IN_TAB" or event == "PLAYER_TALENT_UPDATE" or event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
         InvalidateRotationCaches()
         InvalidateKeybindCache()
+        cachedPaladinSeals = nil
+        cachedJudgementSpell = nil
+    end
+    if event == "UNIT_AURA" and IsAccessible(arg1) and arg1 == "player" then
+        SyncPaladinSealPassive()
+    elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_ENTERING_WORLD" then
+        SyncPaladinSealPassive()
     end
     pcall(UpdateRotationUI)
 end)
