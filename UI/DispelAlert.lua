@@ -217,7 +217,7 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
     local now = (GetTime and SafeCall(GetTime)) or 0
     local fallbackSchool = PickFallbackDispelSchool(dispelInfo)
 
-    local function PushMatch(matchedSchool, f)
+    local function PushMatch(matchedSchool, f, schoolVerified)
         local spellInfo = dispelInfo.spellsBySchool[matchedSchool]
         if not spellInfo then
             spellInfo = dispelInfo.spellsBySchool[fallbackSchool]
@@ -271,6 +271,7 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
             remaining         = remSec,
             duration          = f.safeDur or 0,
             school            = matchedSchool,
+            schoolVerified    = (schoolVerified ~= false),
             spellID           = spellInfo.spellID,
             spellName         = spellInfo.name,
             spellIcon         = spellInfo.icon,
@@ -325,21 +326,16 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
                         knownDebuffSchools[f.safeInstanceID] = f.safeDispel or false
                     end
                     if f.safeDispel and dispelInfo.schools[f.safeDispel] then
-                        PushMatch(f.safeDispel, f)
+                        PushMatch(f.safeDispel, f, true)
                         filterHitCount = filterHitCount + 1
-                    elseif not f.safeDispel then
-                        -- Client ignored RAID_PLAYER_DISPELLABLE and returned a non-dispellable debuff (e.g. Webs/Physical)
-                        FP.nkRaidDispelFilterBroken = true
                     end
                 else
                     local resolved = ResolveSecretDebuffSchool(f)
                     if resolved == "SECRET_UNVERIFIED" then
-                        if not FP.nkRaidDispelFilterBroken then
-                            PushMatch(fallbackSchool, f)
-                            filterHitCount = filterHitCount + 1
-                        end
+                        PushMatch(fallbackSchool, f, false)
+                        filterHitCount = filterHitCount + 1
                     elseif resolved then
-                        PushMatch(resolved, f)
+                        PushMatch(resolved, f, true)
                         filterHitCount = filterHitCount + 1
                     end
                 end
@@ -366,20 +362,22 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
                     knownDebuffSchools[f.safeInstanceID] = f.safeDispel or false
                 end
                 local matchedSchool = nil
+                local schoolVerified = true
                 if f.safeDispel and dispelInfo.schools[f.safeDispel] then
                     matchedSchool = f.safeDispel
                 elseif f.dispelIsSecret then
                     local resolved = ResolveSecretDebuffSchool(f)
                     if resolved == "SECRET_UNVERIFIED" then
-                        if not FP.nkRaidDispelFilterBroken and IsInstanceDispellableByPlayer(unit, f.rawInstanceID) then
+                        if IsInstanceDispellableByPlayer(unit, f.rawInstanceID) then
                             matchedSchool = fallbackSchool
+                            schoolVerified = false
                         end
                     elseif resolved then
                         matchedSchool = resolved
                     end
                 end
                 if matchedSchool then
-                    PushMatch(matchedSchool, f)
+                    PushMatch(matchedSchool, f, schoolVerified)
                 end
             end
         end
@@ -701,7 +699,21 @@ local function ApplyAlertVisual(entry, totalCount)
         debuffTimer:Hide()
     end
 
-    local schoolLabel = GetLocalizedSchoolLabel(entry.school)
+    local labelSchool = entry.school
+    if entry.schoolVerified == false then
+        local dInfo = FP.GetPlayerDispelInfo and FP:GetPlayerDispelInfo()
+        local sCount = 0
+        if dInfo and dInfo.schools then
+            for _ in pairs(dInfo.schools) do
+                sCount = sCount + 1
+                if sCount > 1 then break end
+            end
+        end
+        if sCount > 1 then
+            labelSchool = nil
+        end
+    end
+    local schoolLabel = GetLocalizedSchoolLabel(labelSchool)
     local suffix = ""
     if not entry.inRange then
         suffix = string.format(" |cffff5555(%s)|r", L["DISPEL_OUT_OF_RANGE"] or "Out of range")

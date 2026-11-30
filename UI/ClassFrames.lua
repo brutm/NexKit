@@ -843,7 +843,7 @@ local function GetPartyUnitDebuffs(unit)
     if not unit then return debuffs end
     local okE, exists = pcall(UnitExists, unit)
     if not okE or SafeBoolean(exists, false) ~= true then return debuffs end
-    local dispels, playerClass = GetPlayerDispelCapabilities()
+    local dispels = GetPlayerDispelCapabilities()
     local fallbackSchool = (dispels and dispels["Magic"]) and "Magic" or (next(dispels or {}) or "Magic")
 
     -- Collect combat-safe dispellable instance IDs from Midnight native filter, pre-combat cache & ColorCurve probe
@@ -864,7 +864,7 @@ local function GetPartyUnitDebuffs(unit)
             local probeStatus, probeSchool, probeColor = FP:ProbeAuraDispelColor(unit, f.rawInstanceID, dispels)
             if probeStatus == "matched" then
                 if f.safeInstanceID then knownDebuffSchools[f.safeInstanceID] = probeSchool end
-                return probeSchool, nil
+                return probeSchool, probeColor
             elseif probeStatus == "none" then
                 if f.safeInstanceID then knownDebuffSchools[f.safeInstanceID] = false end
                 return nil, nil
@@ -885,25 +885,24 @@ local function GetPartyUnitDebuffs(unit)
             if f.safeName and nonDispellable[f.safeName] then
                 if f.safeInstanceID then knownDebuffSchools[f.safeInstanceID] = false end
             elseif not (f.safeInstanceID and filterDispellableIDs[f.safeInstanceID]) then
-                local dSchool, secretColObj = nil, nil
+                local dSchool, secretColObj, verified = nil, nil, false
                 if not f.dispelIsSecret then
                     if f.safeInstanceID then
                         knownDebuffSchools[f.safeInstanceID] = f.safeType or false
                     end
                     if f.safeType and dispels and dispels[f.safeType] then
                         dSchool = f.safeType
-                    elseif not f.safeType then
-                        FP.nkRaidDispelFilterBroken = true
+                        verified = true
                     end
                 else
                     local resolved, colObj = ResolveSecretDebuff(f)
                     secretColObj = colObj
                     if resolved == "SECRET_UNVERIFIED" then
-                        if not FP.nkRaidDispelFilterBroken then
-                            dSchool = fallbackSchool
-                        end
-                    else
+                        dSchool = fallbackSchool
+                        verified = false
+                    elseif resolved then
                         dSchool = resolved
+                        verified = true
                     end
                 end
                 if dSchool then
@@ -919,6 +918,7 @@ local function GetPartyUnitDebuffs(unit)
                         rawIcon = f.rawIcon,
                         count = f.count,
                         dispelType = dSchool,
+                        dispelTypeVerified = verified,
                         canDispel = true,
                         secretColorObj = secretColObj,
                         duration = f.duration,
@@ -945,6 +945,7 @@ local function GetPartyUnitDebuffs(unit)
             end
             local safeType = (not isNonDispellable) and f.safeType or nil
             local canDispel = (safeType ~= nil and dispels and dispels[safeType] == true) or false
+            local verified = canDispel
             local secretColObj = nil
             if not isNonDispellable and not canDispel and f.dispelIsSecret then
                 local resolved, colObj = ResolveSecretDebuff(f)
@@ -952,11 +953,12 @@ local function GetPartyUnitDebuffs(unit)
                 if resolved and resolved ~= "SECRET_UNVERIFIED" then
                     canDispel = true
                     safeType = resolved
+                    verified = true
                 elseif resolved == "SECRET_UNVERIFIED" then
                     if f.safeInstanceID and filterDispellableIDs[f.safeInstanceID] then
                         canDispel = true
                         safeType = filterDispellableIDs[f.safeInstanceID]
-                    elseif not FP.nkRaidDispelFilterBroken and f.rawInstanceID ~= nil and C_UnitAuras.IsAuraFilteredOutByInstanceID then
+                    elseif f.rawInstanceID ~= nil and C_UnitAuras.IsAuraFilteredOutByInstanceID then
                         local okFo, fo = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, unit, f.rawInstanceID, "HARMFUL|RAID_PLAYER_DISPELLABLE")
                         if okFo and not IsSecretVal(fo) and fo == false then
                             canDispel = true
@@ -975,8 +977,9 @@ local function GetPartyUnitDebuffs(unit)
                 rawIcon = f.rawIcon,
                 count = f.count,
                 dispelType = safeType or "none",
+                dispelTypeVerified = verified,
                 canDispel = canDispel,
-                secretColorObj = (not canDispel) and secretColObj or nil,
+                secretColorObj = secretColObj,
                 duration = f.duration,
                 expirationTime = f.expirationTime,
                 durationObj = f.durationObj,
@@ -997,6 +1000,7 @@ local function GetPartyUnitDebuffs(unit)
                 rawIcon = dIcon,
                 count = SafeNumber(dCount, 0),
                 dispelType = safeType or "none",
+                dispelTypeVerified = canDispel,
                 canDispel = canDispel,
                 duration = SafeNumber(dDur, 0),
                 expirationTime = SafeNumber(dExp, 0),
@@ -1011,13 +1015,17 @@ local function GetPartyUnitDebuffs(unit)
         end
     end
 
-    -- Sort debuffs: dispellable debuffs FIRST
+    -- Sort debuffs: dispellable debuffs FIRST, then ColorCurve secret debuffs
     pcall(function()
         table.sort(debuffs, function(a, b)
             local aDisp = SafeBoolean(a.canDispel, false)
             local bDisp = SafeBoolean(b.canDispel, false)
             if aDisp and not bDisp then return true end
             if not aDisp and bDisp then return false end
+            local aSec = (a.secretColorObj ~= nil)
+            local bSec = (b.secretColorObj ~= nil)
+            if aSec and not bSec then return true end
+            if not aSec and bSec then return false end
             return (a.index or 0) < (b.index or 0)
         end)
     end)
@@ -1100,18 +1108,29 @@ local function RememberUnitIdentity(unit, guid, name)
     end
 end
 
+local function ClearUnitSlotMetadata(unit)
+    if unit and knownAuraMetaByUnit[unit] then
+        knownAuraMetaByUnit[unit] = nil
+    end
+end
+
 local function SyncGuidCacheOnRosterUpdate()
     for _, u in ipairs(GRID_UNITS) do
         if not SafeUnitExists(u) then
             lastGuidByUnit[u] = nil
             lastNameByUnit[u] = nil
+            ClearUnitSlotMetadata(u)
         else
             local liveGuid = SafeUnitGUID(u)
             local liveName = SafeUnitName(u)
             if liveGuid then
+                if lastGuidByUnit[u] and lastGuidByUnit[u] ~= liveGuid then
+                    ClearUnitSlotMetadata(u)
+                end
                 RememberUnitIdentity(u, liveGuid, liveName)
             elseif liveName then
                 if lastNameByUnit[u] ~= liveName then
+                    ClearUnitSlotMetadata(u)
                     lastGuidByUnit[u] = lastGuidByName[liveName]
                     lastNameByUnit[u] = liveName
                 end
@@ -1123,7 +1142,24 @@ local function SyncGuidCacheOnRosterUpdate()
     end
 end
 
-local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
+local function IsBuffSecretInstanceMatched(unit, rawInstanceID)
+    if rawInstanceID == nil or not C_UnitAuras or not C_UnitAuras.IsAuraFilteredOutByInstanceID then
+        return nil, nil
+    end
+    for _, spec in ipairs({
+        { filter = "HELPFUL|RAID_IN_COMBAT", prio = 78, cat = "COMBAT" },
+        { filter = "HELPFUL|IMPORTANT",      prio = 70, cat = "COMBAT" },
+        { filter = "HELPFUL|PLAYER",         prio = 45, cat = "PLAYER_BUFF" },
+    }) do
+        local okF, fo = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, unit, rawInstanceID, spec.filter)
+        if okF and IsAccessibleVal(fo) and fo == false then
+            return spec.prio, spec.cat
+        end
+    end
+    return nil, nil
+end
+
+local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter, secretFallbackOut)
     local rName = f.readableName
     local sid = f.spellId
     local instKey = IsAccessibleVal(f.rawInstanceID) and f.rawInstanceID or nil
@@ -1135,28 +1171,19 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
         lastGuidByUnit[unit] = lastGuidByName[liveName]
         lastNameByUnit[unit] = liveName
     end
-    local guidKey = liveGuid or (unit and lastGuidByUnit[unit]) or (liveName and lastGuidByName[liveName]) or nil
+    local guidKey = liveGuid or (unit and lastGuidByUnit[unit]) or (liveName and lastGuidByName[liveName]) or unit
     local unitMeta = guidKey and knownAuraMetaByUnit[guidKey]
     if not unitMeta and guidKey then
         unitMeta = {}
         knownAuraMetaByUnit[guidKey] = unitMeta
     end
 
-    -- Never allow an aura explicitly flagged as non-player, even if a compound filter
-    -- ("HELPFUL|PLAYER") failed to filter it out on this client/server.
-    if f.playerVerified == false then
-        if isPlayerFilter then
-            FP.nkPlayerBuffFilterBroken = true
-        end
-        if unitMeta and instKey then
-            unitMeta[instKey] = { ignored = true }
-        end
-        return nil, nil
-    end
-
     if f.playerVerified == true then
         f.isPlayerBuff = true
         f.isVerifiedMine = true
+    else
+        f.isPlayerBuff = false
+        f.isVerifiedMine = false
     end
 
     if rName ~= nil then
@@ -1166,15 +1193,17 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
             return nil, nil
         end
 
-        -- Only allow confirmed player-cast buffs, or filter-matched unverified buffs if filter not broken
-        local allowByFilter = isPlayerFilter and not FP.nkPlayerBuffFilterBroken and (f.playerVerified == nil)
-        if not f.isVerifiedMine and not allowByFilter then
+        local match = IMPORTANT_COMBAT_BUFFS[rName] or (sid and IMPORTANT_COMBAT_IDS[sid])
+        local dur = f.duration or 0
+        local isCombatRelevant = (match ~= nil) or (dur > 0 and dur <= 125) or ((filterPrio or 0) >= 70)
+
+        -- Allow player-cast buffs AND major combat/defensive/HoT buffs from party members
+        local allowUnverified = (isPlayerFilter and f.playerVerified == nil) or isCombatRelevant
+        if not f.isVerifiedMine and not allowUnverified then
             if unitMeta and instKey then unitMeta[instKey] = { ignored = true } end
             return nil, nil
         end
-        f.isPlayerBuff = f.isVerifiedMine
 
-        local match = IMPORTANT_COMBAT_BUFFS[rName] or (sid and IMPORTANT_COMBAT_IDS[sid])
         if match then
             local prio = math.max(filterPrio or 0, match.prio)
             local cat = (filterPrio and filterPrio >= 95 and filterCat) or match.cat
@@ -1182,7 +1211,6 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
             return prio, cat
         end
 
-        local dur = f.duration or 0
         if dur > 0 and dur <= 125 then
             local prio = math.max(filterPrio or 0, 60)
             local cat = filterCat or "COMBAT"
@@ -1190,22 +1218,22 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
             return prio, cat
         end
 
-        -- Player-cast party buff (e.g. Blessings, Fortitude, MotW, Intellect) at prio 40
         local prio = math.max(filterPrio or 0, 40)
         local cat = filterCat or "PLAYER_BUFF"
         if unitMeta and instKey then unitMeta[instKey] = { prio = prio, cat = cat, mine = f.isVerifiedMine } end
         return prio, cat
     end
 
-    -- In combat (Midnight Secret Values): respect pre-combat cache for this exact player GUID
+    -- In combat (Midnight Secret Values): respect pre-combat cache for this player/unit
     local cached = unitMeta and instKey and unitMeta[instKey]
     if cached then
         if cached.ignored then
             return nil, nil
         end
-        if cached.mine and cached.prio then
-            f.isPlayerBuff = true
-            f.isVerifiedMine = true
+        if cached.prio then
+            local isMine = (f.playerVerified == true) or (cached.mine == true)
+            f.isPlayerBuff = isMine
+            f.isVerifiedMine = isMine
             return math.max(filterPrio or 0, cached.prio), cached.cat or filterCat or "PLAYER_BUFF"
         end
     end
@@ -1213,21 +1241,19 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
     if f.playerVerified == true then
         f.isPlayerBuff = true
         f.isVerifiedMine = true
-    elseif isPlayerFilter or (filterPrio and filterPrio >= 75) then
-        -- Brand-new or refreshed combat buff while ownership is hidden as a Midnight Secret Value:
-        -- never drop combat buffs during combat! If |PLAYER filter is intact or broken, show
-        -- it immediately with distinct Steel-Blue/Cyan unverified color sorted after verified green buffs.
-        f.isPlayerBuff = false
-        f.isVerifiedMine = false
-    elseif not FP.nkPlayerBuffFilterBroken and C_UnitAuras and C_UnitAuras.IsAuraFilteredOutByInstanceID and f.rawInstanceID ~= nil then
-        local okP, outPlr = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, unit, f.rawInstanceID, "HELPFUL|PLAYER")
-        if okP and IsAccessibleVal(outPlr) and outPlr == false then
-            f.isPlayerBuff = false
-            f.isVerifiedMine = false
-        else
-            return nil, nil
-        end
+    elseif filterPrio and filterPrio >= 70 then
+        -- Matched Midnight combat filter (BIG_DEFENSIVE, EXTERNAL_DEFENSIVE, RAID_IN_COMBAT, IMPORTANT)
+        return filterPrio, filterCat or "COMBAT"
+    elseif isPlayerFilter and f.playerVerified ~= false then
+        return math.max(filterPrio or 0, 45), filterCat or "PLAYER_BUFF"
     else
+        local fPrio, fCat = IsBuffSecretInstanceMatched(unit, f.rawInstanceID)
+        if fPrio then
+            return fPrio, fCat
+        end
+        if secretFallbackOut and f.playerVerified ~= false then
+            secretFallbackOut[#secretFallbackOut + 1] = f
+        end
         return nil, nil
     end
 
@@ -1236,11 +1262,29 @@ local function ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
         return math.max(filterPrio or 0, 60), filterCat or "COMBAT"
     end
 
-    if (filterPrio or 0) >= 75 then
-        return filterPrio, filterCat or "COMBAT"
-    end
+    return math.max(filterPrio or 0, 40), filterCat or "PLAYER_BUFF"
+end
 
-    return 40, "PLAYER_BUFF"
+local function MakeBuffDisplayEntry(i, auraFilter, f, prio, cat)
+    return {
+        index          = i,
+        auraFilter     = auraFilter,
+        rawInstanceID  = f.rawInstanceID,
+        name           = f.safeName,
+        readableName   = f.readableName,
+        icon           = f.icon or "Interface\\Icons\\INV_Misc_QuestionMark",
+        rawIcon        = f.rawIcon,
+        count          = f.count,
+        duration       = f.duration,
+        expirationTime = f.expirationTime,
+        durationObj    = f.durationObj,
+        source         = f.source,
+        isPlayerBuff   = f.isPlayerBuff,
+        isVerifiedMine = f.isVerifiedMine,
+        spellId        = f.spellId,
+        priority       = prio,
+        dbmCat         = cat,
+    }
 end
 
 local function GetPartyUnitBuffs(unit)
@@ -1252,7 +1296,8 @@ local function GetPartyUnitBuffs(unit)
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         local seenInst = {}
         local seenByKey = {}
-        local function CollectFiltered(auraFilter, filterPrio, filterCat, isPlayerFilter)
+        local secretFallback = {}
+        local function CollectFiltered(auraFilter, filterPrio, filterCat, isPlayerFilter, collectFallback)
             for i = 1, 40 do
                 local okC, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, auraFilter)
                 if not okC or type(aura) ~= "table" then break end
@@ -1263,39 +1308,36 @@ local function GetPartyUnitBuffs(unit)
                     if (instKey and seenInst[instKey]) or (nameKey and seenByKey[nameKey]) then
                         -- Already collected in a higher-priority Midnight filter pass
                     else
-                        local prio, cat = ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter)
+                        local prio, cat = ClassifyDBMBuff(unit, f, filterPrio, filterCat, isPlayerFilter, collectFallback and secretFallback or nil)
                         if prio then
                             if instKey then seenInst[instKey] = true end
                             if nameKey then seenByKey[nameKey] = true end
-                            buffs[#buffs + 1] = {
-                                index = i,
-                                auraFilter = auraFilter,
-                                rawInstanceID = f.rawInstanceID,
-                                name = f.safeName,
-                                readableName = f.readableName,
-                                icon = f.icon or "Interface\\Icons\\INV_Misc_QuestionMark",
-                                rawIcon = f.rawIcon,
-                                count = f.count,
-                                duration = f.duration,
-                                expirationTime = f.expirationTime,
-                                durationObj = f.durationObj,
-                                source = f.source,
-                                isPlayerBuff = f.isPlayerBuff,
-                                isVerifiedMine = f.isVerifiedMine,
-                                spellId = f.spellId,
-                                priority = prio,
-                                dbmCat = cat,
-                            }
+                            buffs[#buffs + 1] = MakeBuffDisplayEntry(i, auraFilter, f, prio, cat)
                         end
                     end
                 end
             end
         end
 
-        CollectFiltered("HELPFUL|PLAYER|RAID_IN_COMBAT", 75, "HOT", true)
-        CollectFiltered("HELPFUL|PLAYER", 0, nil, true)
-        CollectFiltered("HELPFUL", 0, nil, false)
+        CollectFiltered("HELPFUL|BIG_DEFENSIVE", 100, "DEFENSIVE", false, false)
+        CollectFiltered("HELPFUL|EXTERNAL_DEFENSIVE", 98, "EXTERNAL", false, false)
+        CollectFiltered("HELPFUL|PLAYER|RAID_IN_COMBAT", 88, "HOT", true, false)
+        CollectFiltered("HELPFUL|RAID_IN_COMBAT", 78, "COMBAT", false, false)
+        CollectFiltered("HELPFUL|IMPORTANT", 70, "COMBAT", false, false)
+        CollectFiltered("HELPFUL|PLAYER", 45, "PLAYER_BUFF", true, false)
+        CollectFiltered("HELPFUL", 0, nil, false, true)
+
+        -- Safety net: if all compound Midnight filters returned empty in combat, never leave buffs blank
+        if #buffs == 0 and #secretFallback > 0 then
+            for idx = 1, math.min(#secretFallback, 3) do
+                local f = secretFallback[idx]
+                local dur = f.duration or 0
+                local prio = (dur > 0 and dur <= 125) and 60 or 30
+                buffs[#buffs + 1] = MakeBuffDisplayEntry(idx, "HELPFUL", f, prio, "COMBAT")
+            end
+        end
     elseif UnitBuff then
+        local rawEntries = {}
         for i = 1, 40 do
             local okB, bName, bIcon, bCount, _, bDur, bExp, bSrc, _, _, bSpellId = pcall(UnitBuff, unit, i)
             if not okB or not bName then break end
@@ -1303,9 +1345,10 @@ local function GetPartyUnitBuffs(unit)
             local safeSrc = IsSafeStr(bSrc) and bSrc or nil
             local isPlayerBuff = (safeSrc == "player")
             if IsAccessibleVal(bIcon) or bIcon ~= nil then
-                buffs[#buffs + 1] = {
+                rawEntries[#rawEntries + 1] = {
                     index = i,
                     name = safeName or "Buff",
+                    readableName = safeName,
                     icon = IsAccessibleVal(bIcon) and bIcon or "Interface\\Icons\\INV_Misc_QuestionMark",
                     rawIcon = bIcon,
                     count = SafeNumber(bCount, 0),
@@ -1319,21 +1362,23 @@ local function GetPartyUnitBuffs(unit)
                 }
             end
         end
-    end
-
-    -- Legacy UnitBuff fallback: run the same DBM importance filter
-    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) and #buffs > 0 then
-        local filtered = {}
-        for _, entry in ipairs(buffs) do
-            entry.readableName = (entry.name ~= "Buff") and entry.name or nil
-            local prio, cat = ClassifyDBMBuff(unit, entry, 0, nil)
+        local secretFallback = {}
+        for _, entry in ipairs(rawEntries) do
+            local prio, cat = ClassifyDBMBuff(unit, entry, 0, nil, false, secretFallback)
             if prio then
                 entry.priority = prio
                 entry.dbmCat = cat
-                filtered[#filtered + 1] = entry
+                buffs[#buffs + 1] = entry
             end
         end
-        buffs = filtered
+        if #buffs == 0 and #secretFallback > 0 then
+            for idx = 1, math.min(#secretFallback, 3) do
+                local entry = secretFallback[idx]
+                entry.priority = 30
+                entry.dbmCat = "COMBAT"
+                buffs[#buffs + 1] = entry
+            end
+        end
     end
 
     -- Sort buffs: confirmed player-cast buffs FIRST, then DBM importance tier, then aura index
@@ -1367,7 +1412,7 @@ local function UpdatePartyAuras(frame)
 
     local id = frame.GetID and frame:GetID()
     local unit = frame.unit or (id and ("party" .. id))
-    if not unit or not UnitExists(unit) then
+    if not unit or not SafeUnitExists(unit) then
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
     end
@@ -1415,11 +1460,18 @@ local function UpdatePartyAuras(frame)
             local countFs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             countFs:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", 2, -2)
             btn.countFs = countFs
+            btn.secretOverlay = FP.CreateEdgeBorderOverlay and FP:CreateEdgeBorderOverlay(btn, 1.5, 1, btn:GetFrameLevel() + 5) or nil
 
             btn:SetScript("OnEnter", function(self)
-                if not self.unit or not self.auraIndex then return end
+                if not self.unit then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                GameTooltip:SetUnitDebuff(self.unit, self.auraIndex)
+                local ok = false
+                if self.rawInstanceID ~= nil and GameTooltip.SetUnitDebuffByAuraInstanceID then
+                    ok = pcall(GameTooltip.SetUnitDebuffByAuraInstanceID, GameTooltip, self.unit, self.rawInstanceID)
+                end
+                if not ok and self.auraIndex then
+                    pcall(GameTooltip.SetUnitDebuff, GameTooltip, self.unit, self.auraIndex, self.auraFilter)
+                end
                 GameTooltip:Show()
             end)
             btn:SetScript("OnLeave", function(self)
@@ -1455,9 +1507,15 @@ local function UpdatePartyAuras(frame)
             btn.countFs = countFs
 
             btn:SetScript("OnEnter", function(self)
-                if not self.unit or not self.auraIndex then return end
+                if not self.unit then return end
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-                pcall(GameTooltip.SetUnitBuff, GameTooltip, self.unit, self.auraIndex)
+                local ok = false
+                if self.rawInstanceID ~= nil and GameTooltip.SetUnitBuffByAuraInstanceID then
+                    ok = pcall(GameTooltip.SetUnitBuffByAuraInstanceID, GameTooltip, self.unit, self.rawInstanceID)
+                end
+                if not ok and self.auraIndex then
+                    pcall(GameTooltip.SetUnitBuff, GameTooltip, self.unit, self.auraIndex, self.auraFilter)
+                end
                 GameTooltip:Show()
             end)
             btn:SetScript("OnLeave", function(self)
@@ -1486,18 +1544,33 @@ local function UpdatePartyAuras(frame)
             local debuff = debuffs[d]
             btn.unit = unit
             btn.auraIndex = debuff.index
+            btn.auraFilter = debuff.auraFilter
+            btn.rawInstanceID = debuff.rawInstanceID
             SafeSetAuraTexture(btn.icon, debuff.rawIcon, debuff.icon)
-            local col = DISPEL_COLORS[debuff.dispelType] or DISPEL_COLORS["none"]
-            btn.border:SetVertexColor(col.r, col.g, col.b, 1)
-            btn.border:Show()
-            if debuff.count and debuff.count > 1 then
-                btn.countFs:SetText(debuff.count)
+            if not debuff.dispelTypeVerified and debuff.secretColorObj and FP.ApplySecretBorderColor then
+                btn.border:SetVertexColor(0.35, 0.35, 0.40, 0.85)
+                btn.border:Show()
+                FP:ApplySecretBorderColor(btn.secretOverlay, debuff.secretColorObj)
+            else
+                local col = DISPEL_COLORS[debuff.dispelType] or DISPEL_COLORS["none"]
+                btn.border:SetVertexColor(col.r, col.g, col.b, 1)
+                btn.border:Show()
+                if btn.secretOverlay then btn.secretOverlay:Hide() end
+            end
+            local dCount = SafeNumber(debuff.count, 0)
+            if dCount > 1 then
+                btn.countFs:SetText(dCount)
                 btn.countFs:Show()
             else
                 btn.countFs:Hide()
             end
             btn:Show()
         else
+            btn.unit = nil
+            btn.auraIndex = nil
+            btn.auraFilter = nil
+            btn.rawInstanceID = nil
+            if btn.secretOverlay then btn.secretOverlay:Hide() end
             btn:Hide()
         end
     end
@@ -1509,11 +1582,15 @@ local function UpdatePartyAuras(frame)
             local buff = buffs[b]
             btn.unit = unit
             btn.auraIndex = buff.index
+            btn.auraFilter = buff.auraFilter
+            btn.rawInstanceID = buff.rawInstanceID
             btn:ClearAllPoints()
             btn:SetPoint("TOPLEFT", container, "TOPLEFT", (b - 1) * 19, buffYOffset)
             SafeSetAuraTexture(btn.icon, buff.rawIcon, buff.icon)
             if btn.SetBackdropBorderColor then
-                if buff.isPlayerBuff then
+                if buff.isVerifiedMine then
+                    btn:SetBackdropBorderColor(0.15, 1.00, 0.45, 1.0)
+                elseif buff.isPlayerBuff then
                     btn:SetBackdropBorderColor(1.0, 0.82, 0.0, 0.95)
                 else
                     btn:SetBackdropBorderColor(0.5, 0.5, 0.5, 0.7)
@@ -1521,14 +1598,19 @@ local function UpdatePartyAuras(frame)
             elseif btn.border then
                 btn.border:Hide()
             end
-            if buff.count and buff.count > 1 then
-                btn.countFs:SetText(buff.count)
+            local bCount = SafeNumber(buff.count, 0)
+            if bCount > 1 then
+                btn.countFs:SetText(bCount)
                 btn.countFs:Show()
             else
                 btn.countFs:Hide()
             end
             btn:Show()
         else
+            btn.unit = nil
+            btn.auraIndex = nil
+            btn.auraFilter = nil
+            btn.rawInstanceID = nil
             btn:Hide()
         end
     end
@@ -1571,6 +1653,8 @@ local function UpdatePartyMember(frame)
         if okE then exists = SafeBoolean(ex, false) end
     end
     if not exists then
+        frame.nkLastClassColor = nil
+        frame.nkLastClass = nil
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
@@ -1582,7 +1666,13 @@ local function UpdatePartyMember(frame)
     end
 
     local color, class = GetUnitClassColor(unit)
-    if not color or not class then
+    if color and class then
+        frame.nkLastClassColor = color
+        frame.nkLastClass = class
+        frame.nkRetryCount = 0
+    elseif frame.nkLastClassColor and frame.nkLastClass then
+        color, class = frame.nkLastClassColor, frame.nkLastClass
+    else
         frame.nkRetryCount = (frame.nkRetryCount or 0) + 1
         if frame.nkRetryCount <= 10 and C_Timer and C_Timer.After then
             C_Timer.After(0.3, function()
@@ -1591,9 +1681,9 @@ local function UpdatePartyMember(frame)
                 end
             end)
         end
+        pcall(UpdatePartyAuras, frame)
         return
     end
-    frame.nkRetryCount = 0
 
     local frameName = frame.GetName and frame:GetName()
 
@@ -2555,7 +2645,7 @@ local function UpdateGridMember(btn)
     local threat = nil
     if UnitThreatSituation then
         local okT, tVal = pcall(UnitThreatSituation, unit)
-        if okT and tVal and (not issecretvalue or not issecretvalue(tVal)) then
+        if okT and IsAccessibleVal(tVal) then
             local okNum, isNum = pcall(function() return type(tVal) == "number" and tVal >= 0 end)
             if okNum and isNum then
                 threat = tVal
@@ -2644,7 +2734,20 @@ local function UpdateGridMember(btn)
         end
     end
     if btn.dispelBorder then
-        if firstDispellable then
+        if firstDispellable and firstDispellable.dispelTypeVerified then
+            local dCol = DISPEL_COLORS[firstDispellable.dispelType] or DISPEL_COLORS["Magic"]
+            btn.dispelBorder:SetBackdropBorderColor(dCol.r, dCol.g, dCol.b, 1.0)
+            btn.dispelBorder:Show()
+            if btn.secretDispelLayers then
+                for dl = 1, #btn.secretDispelLayers do btn.secretDispelLayers[dl]:Hide() end
+            end
+        elseif firstDispellable and firstDispellable.secretColorObj and btn.secretDispelLayers then
+            btn.dispelBorder:Hide()
+            ApplySecretBorderColor(btn.secretDispelLayers[1], firstDispellable.secretColorObj)
+            for dl = 2, #btn.secretDispelLayers do
+                ApplySecretBorderColor(btn.secretDispelLayers[dl], secretEntries[dl - 1])
+            end
+        elseif firstDispellable then
             local dCol = DISPEL_COLORS[firstDispellable.dispelType] or DISPEL_COLORS["Magic"]
             btn.dispelBorder:SetBackdropBorderColor(dCol.r, dCol.g, dCol.b, 1.0)
             btn.dispelBorder:Show()
@@ -2669,7 +2772,7 @@ local function UpdateGridMember(btn)
             dBtn.auraFilter = debuff.auraFilter
             dBtn.rawInstanceID = debuff.rawInstanceID
             SafeSetAuraTexture(dBtn.icon, debuff.rawIcon, debuff.icon)
-            if not debuff.canDispel and debuff.secretColorObj then
+            if not debuff.dispelTypeVerified and debuff.secretColorObj then
                 dBtn:SetBackdropBorderColor(0.35, 0.35, 0.40, 0.85)
                 ApplySecretBorderColor(dBtn.secretOverlay, debuff.secretColorObj)
             else
@@ -3268,6 +3371,9 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
                 lastGuidByUnit = {}
                 lastNameByUnit = {}
                 lastGuidByName = {}
+                for _, u in ipairs(GRID_UNITS) do
+                    ClearUnitSlotMetadata(u)
+                end
             elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
                 SyncGuidCacheOnRosterUpdate()
             end

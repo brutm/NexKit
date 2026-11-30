@@ -1028,13 +1028,22 @@ function FP:GetPlayerDispelInfo()
         end
     end
 
-    dispelCache = {
+    local canDispelAny = (next(schools) ~= nil)
+    if canDispelAny or (IsLoggedIn and IsLoggedIn()) then
+        dispelCache = {
+            classTag       = cls,
+            schools        = schools,
+            spellsBySchool = spellsBySchool,
+            canDispelAny   = canDispelAny,
+        }
+        return dispelCache
+    end
+    return {
         classTag       = cls,
         schools        = schools,
         spellsBySchool = spellsBySchool,
-        canDispelAny   = (next(schools) ~= nil),
+        canDispelAny   = false,
     }
-    return dispelCache
 end
 
 function FP:GetDispelColorCurve()
@@ -1045,6 +1054,11 @@ function FP:GetDispelColorCurve()
         dispelColorCurveCache = false
         return nil
     end
+    local info = self:GetPlayerDispelInfo()
+    local schools = (info and info.schools) or {}
+    if not (info and info.canDispelAny) and not (IsLoggedIn and IsLoggedIn()) then
+        return nil
+    end
     local ok, curve = pcall(C_CurveUtil.CreateColorCurve)
     if not ok or not curve then
         dispelColorCurveCache = false
@@ -1053,9 +1067,6 @@ function FP:GetDispelColorCurve()
     pcall(curve.SetType, curve, Enum.LuaCurveType.Step)
     local dt = Enum.AuraDispelType
     local transparent = CreateColor(0, 0, 0, 0)
-
-    local info = self:GetPlayerDispelInfo()
-    local schools = (info and info.schools) or {}
     local activeByVal = {}
     for _, entry in ipairs({
         { "Magic",   "Magic" },
@@ -1185,13 +1196,16 @@ end
 function FP:ApplySecretBorderColor(overlay, colorObj)
     if not overlay then return end
     if colorObj and colorObj.GetRGBA then
-        for _, edge in ipairs(overlay.edges) do
-            pcall(edge.SetVertexColor, edge, colorObj:GetRGBA())
+        local okRGBA, r, g, b, a = pcall(colorObj.GetRGBA, colorObj)
+        if okRGBA then
+            for _, edge in ipairs(overlay.edges) do
+                pcall(edge.SetVertexColor, edge, r, g, b, a)
+            end
+            overlay:Show()
+            return
         end
-        overlay:Show()
-    else
-        overlay:Hide()
     end
+    overlay:Hide()
 end
 
 function FP:AreAllHUDsUnlocked()
@@ -1250,6 +1264,11 @@ sharedCacheFrame:SetScript("OnEvent", function(_, event)
     if event == "ACTIONBAR_SLOT_CHANGED" or event == "UPDATE_BINDINGS" then
         FP:InvalidateSpellKeybindCache()
     elseif event == "PLAYER_ENTERING_WORLD" then
+        if FP.nkKnownDebuffSchools then
+            for k in pairs(FP.nkKnownDebuffSchools) do
+                FP.nkKnownDebuffSchools[k] = nil
+            end
+        end
         FP:InvalidateSpellKeybindCache()
         FP:InvalidateDispelCache()
         FP:InvalidateTalentCache()
