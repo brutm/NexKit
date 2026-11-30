@@ -307,12 +307,17 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
     end
 
     -- Pass 1 (Combat Midnight Secret-Value Safe): Ask C_UnitAuras directly for HARMFUL|RAID_PLAYER_DISPELLABLE
+    local apiBlocked = false
     local filterHitCount = 0
     local seenInstances = {}
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         for i = 1, 16 do
             local okF, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL|RAID_PLAYER_DISPELLABLE")
-            if not okF or type(aura) ~= "table" then
+            if not okF then
+                apiBlocked = true
+                break
+            end
+            if type(aura) ~= "table" then
                 break
             end
             local f = SafeReadAuraFields(unit, aura)
@@ -348,10 +353,14 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
     end
 
     -- Pass 2: Full HARMFUL scan (handles readable dispelName, pre-combat cache, color-curve & RAID_PLAYER_DISPELLABLE)
-    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+    if not apiBlocked and C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         for i = 1, 24 do
             local okC, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL")
-            if not okC or type(aura) ~= "table" then
+            if not okC then
+                apiBlocked = true
+                break
+            end
+            if type(aura) ~= "table" then
                 break
             end
             local f = SafeReadAuraFields(unit, aura)
@@ -401,6 +410,24 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
                     safeDur    = SafeNumber(dDur, 0),
                     safeExp    = SafeNumber(dExp, 0),
                 })
+            end
+        end
+    end
+
+    if apiBlocked and FP.GetCombatFallbackDebuffs then
+        local fbList = FP:GetCombatFallbackDebuffs(unit, dispelInfo.schools)
+        for _, entry in ipairs(fbList) do
+            if entry and entry.canDispel and entry.dispelType and entry.dispelType ~= "none" and dispelInfo.schools[entry.dispelType] then
+                PushMatch(entry.dispelType, {
+                    safeName       = entry.name,
+                    rawIcon        = entry.rawIcon,
+                    safeIcon       = entry.icon,
+                    safeApps       = entry.count or 0,
+                    safeDispel     = entry.dispelType,
+                    safeDur        = entry.duration or 0,
+                    safeExp        = entry.expirationTime or 0,
+                    secretColorObj = entry.secretColorObj,
+                }, entry.dispelTypeVerified ~= false)
             end
         end
     end

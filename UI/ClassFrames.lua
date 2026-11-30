@@ -796,6 +796,568 @@ local function ApplyAuraSlotCooldown(cdFrame, auraEntry)
     cdFrame:Hide()
 end
 
+local GRID_UNITS = { "player", "party1", "party2", "party3", "party4" }
+local knownAuraMetaByUnit = {}
+local lastGuidByUnit = {}
+local lastNameByUnit = {}
+local lastGuidByName = {}
+
+local combatBuffCacheByKey = {}
+local combatCastBuffsByKey = {}
+local combatDebuffCacheByKey = {}
+local pendingCastTargets = {}
+local playerPreCombatBuffFrameCount = nil
+
+local function RememberUnitIdentity(unit, guid, name)
+    if not unit then return end
+    if guid then
+        lastGuidByUnit[unit] = guid
+    end
+    if name then
+        lastNameByUnit[unit] = name
+        if guid then
+            lastGuidByName[name] = guid
+        end
+    end
+end
+
+local function ClearUnitSlotMetadata(unit)
+    if unit and knownAuraMetaByUnit[unit] then
+        knownAuraMetaByUnit[unit] = nil
+    end
+end
+
+local function GetUnitCacheKey(unit)
+    local liveGuid = SafeUnitGUID(unit)
+    local liveName = SafeUnitName(unit)
+    if liveGuid then
+        RememberUnitIdentity(unit, liveGuid, liveName)
+        return liveGuid
+    elseif liveName then
+        if lastGuidByName[liveName] and not lastGuidByUnit[unit] then
+            lastGuidByUnit[unit] = lastGuidByName[liveName]
+        end
+        lastNameByUnit[unit] = liveName
+        return lastGuidByUnit[unit] or lastGuidByName[liveName] or liveName or unit
+    end
+    return (unit and lastGuidByUnit[unit]) or unit
+end
+
+local function ResolvePartyUnitByName(targetName)
+    if not IsSafeStr(targetName) then return nil end
+    local shortTarget = targetName:match("^([^%-]+)") or targetName
+    for _, u in ipairs(GRID_UNITS) do
+        if SafeUnitExists(u) then
+            local uName = SafeUnitName(u)
+            if uName then
+                local shortUnit = uName:match("^([^%-]+)") or uName
+                if uName == targetName or shortUnit == shortTarget then
+                    return u
+                end
+            elseif lastNameByUnit[u] then
+                local shortCached = lastNameByUnit[u]:match("^([^%-]+)") or lastNameByUnit[u]
+                if lastNameByUnit[u] == targetName or shortCached == shortTarget then
+                    return u
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function ReadBlizzAuraIcon(cf)
+    if not cf then return nil end
+    local iconObj = cf.Icon or cf.icon
+    if not iconObj or not iconObj.GetTexture then return nil end
+    local okTx, rawTx = pcall(iconObj.GetTexture, iconObj)
+    if not okTx or rawTx == nil then return nil end
+    if IsSecretVal(rawTx) then
+        return rawTx, "Interface\\Icons\\INV_Misc_QuestionMark"
+    end
+    if rawTx == 0 or rawTx == "" then return nil end
+    return rawTx, rawTx
+end
+
+local function ClassifyBlizzBorderColor(cf, dispels)
+    if not cf then return "none", false, false, nil end
+    local border = cf.DebuffBorder or cf.Border
+    if not border or not border.IsShown then return "none", false, false, nil end
+    local okSh, shown = pcall(border.IsShown, border)
+    if not okSh or SafeBoolean(shown, false) ~= true then
+        return "none", false, false, nil
+    end
+    if not border.GetVertexColor then return "none", false, false, nil end
+    local okCol, r, g, b, a = pcall(border.GetVertexColor, border)
+    if not okCol or r == nil or g == nil or b == nil then
+        return "none", false, false, nil
+    end
+    if IsSecretVal(r) or IsSecretVal(g) or IsSecretVal(b) then
+        local colorObj = {
+            GetRGBA = function()
+                return r, g, b, (a ~= nil and a or 1)
+            end,
+        }
+        return "none", false, false, colorObj
+    end
+    if type(r) ~= "number" or type(g) ~= "number" or type(b) ~= "number" then
+        return "none", false, false, nil
+    end
+    local school = "none"
+    if b > r + 0.18 and b > g + 0.05 then
+        school = "Magic"
+    elseif r > g + 0.12 and b > g + 0.12 then
+        school = "Curse"
+    elseif r > b + 0.20 and g > b + 0.08 then
+        school = "Disease"
+    elseif g > r + 0.12 and g > b + 0.08 then
+        school = "Poison"
+    end
+    local canDispel = (school ~= "none") and (dispels and dispels[school] == true) or false
+    return school, canDispel, canDispel, nil
+end
+
+local function CollectBlizzardPlayerBuffFrames()
+    local out = {}
+    local bf = _G["BuffFrame"]
+    if not bf or type(bf.auraFrames) ~= "table" then return out end
+    for _, af in ipairs(bf.auraFrames) do
+        local okSh, shown = pcall(function() return af and af.IsShown and af:IsShown() end)
+        if okSh and SafeBoolean(shown, false) == true then
+            local rawTx, safeTx = ReadBlizzAuraIcon(af)
+            if rawTx ~= nil then
+                out[#out + 1] = {
+                    rawIcon = rawTx,
+                    icon    = safeTx,
+                }
+            end
+        end
+    end
+    return out
+end
+
+local function CollectBlizzardDebuffFrames(unit, dispels)
+    local out = {}
+    if not unit then return out end
+    if SafeUnitIsUnit(unit, "player") then
+        local df = _G["DebuffFrame"]
+        if df and type(df.auraFrames) == "table" then
+            for i = 1, math.min(16, #df.auraFrames) do
+                local af = df.auraFrames[i]
+                local okSh, shown = pcall(function() return af and af.IsShown and af:IsShown() end)
+                if okSh and SafeBoolean(shown, false) == true then
+                    local rawTx, safeTx = ReadBlizzAuraIcon(af)
+                    if rawTx ~= nil then
+                        local school, canDispel, verified, secCol = ClassifyBlizzBorderColor(af, dispels)
+                        out[#out + 1] = {
+                            index              = i,
+                            auraFilter         = "BLIZZ_DEBUFF",
+                            name               = "Debuff",
+                            icon               = safeTx,
+                            rawIcon            = rawTx,
+                            count              = 0,
+                            dispelType         = school,
+                            dispelTypeVerified = verified,
+                            canDispel          = canDispel,
+                            secretColorObj     = secCol,
+                            duration           = 0,
+                            expirationTime     = 0,
+                        }
+                    end
+                end
+            end
+        end
+        return out
+    end
+
+    local pf = _G["PartyFrame"]
+    if pf then
+        local matchedFrame = nil
+        for mIdx = 1, 4 do
+            local mf = pf["MemberFrame" .. mIdx]
+            if mf then
+                local mfUnit = mf.displayedUnit or mf.unit
+                if mfUnit and SafeUnitIsUnit(mfUnit, unit) then
+                    matchedFrame = mf
+                    break
+                end
+            end
+        end
+        if not matchedFrame and pf.PartyMemberFramePool and pf.PartyMemberFramePool.EnumerateActive then
+            pcall(function()
+                for mf in pf.PartyMemberFramePool:EnumerateActive() do
+                    local mfUnit = mf and (mf.displayedUnit or mf.unit)
+                    if mfUnit and SafeUnitIsUnit(mfUnit, unit) then
+                        matchedFrame = mf
+                        break
+                    end
+                end
+            end)
+        end
+        if matchedFrame and matchedFrame.AuraFramePool and matchedFrame.AuraFramePool.EnumerateActive then
+            pcall(function()
+                for af in matchedFrame.AuraFramePool:EnumerateActive() do
+                    local okSh, shown = pcall(function() return af and af.IsShown and af:IsShown() end)
+                    if okSh and SafeBoolean(shown, false) == true then
+                        local rawTx, safeTx = ReadBlizzAuraIcon(af)
+                        if rawTx ~= nil then
+                            local school, canDispel, verified, secCol = ClassifyBlizzBorderColor(af, dispels)
+                            out[#out + 1] = {
+                                index              = #out + 1,
+                                auraFilter         = "BLIZZ_PARTY_DEBUFF",
+                                name               = "Debuff",
+                                icon               = safeTx,
+                                rawIcon            = rawTx,
+                                count              = 0,
+                                dispelType         = school,
+                                dispelTypeVerified = verified,
+                                canDispel          = canDispel,
+                                secretColorObj     = secCol,
+                                duration           = 0,
+                                expirationTime     = 0,
+                            }
+                        end
+                    end
+                end
+            end)
+        end
+    end
+    return out
+end
+
+-- Spell name -> combat buff metadata (handles all spell ranks during combat when C_UnitAuras is secret-blocked)
+local COMBAT_CAST_BUFF_SPELLS = {
+    -- Paladin
+    ["Blessing of Wisdom"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Benedizione della Saggezza"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Greater Blessing of Wisdom"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF", group = true },
+    ["Blessing of Kings"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Benedizione dei Re"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Greater Blessing of Kings"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF", group = true },
+    ["Blessing of Might"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Benedizione della Potenza"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Greater Blessing of Might"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF", group = true },
+    ["Blessing of Sanctuary"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Benedizione del Rifugio"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Blessing of Protection"] = { dur = 10, prio = 100, cat = "DEFENSIVE" }, ["Benedizione della Protezione"] = { dur = 10, prio = 100, cat = "DEFENSIVE" },
+    ["Hand of Protection"] = { dur = 10, prio = 100, cat = "DEFENSIVE" }, ["Mano della Protezione"] = { dur = 10, prio = 100, cat = "DEFENSIVE" },
+    ["Blessing of Freedom"] = { dur = 10, prio = 92, cat = "EXTERNAL" }, ["Benedizione della Libertà"] = { dur = 10, prio = 92, cat = "EXTERNAL" },
+    ["Hand of Freedom"] = { dur = 10, prio = 92, cat = "EXTERNAL" }, ["Mano della Libertà"] = { dur = 10, prio = 92, cat = "EXTERNAL" },
+    ["Blessing of Sacrifice"] = { dur = 12, prio = 95, cat = "EXTERNAL" }, ["Benedizione del Sacrificio"] = { dur = 12, prio = 95, cat = "EXTERNAL" },
+    ["Hand of Sacrifice"] = { dur = 12, prio = 95, cat = "EXTERNAL" }, ["Mano del Sacrificio"] = { dur = 12, prio = 95, cat = "EXTERNAL" },
+    ["Hand of Salvation"] = { dur = 10, prio = 90, cat = "EXTERNAL" }, ["Mano della Salvezza"] = { dur = 10, prio = 90, cat = "EXTERNAL" },
+    ["Sacred Shield"] = { dur = 30, prio = 85, cat = "HOT" }, ["Scudo Sacro"] = { dur = 30, prio = 85, cat = "HOT" },
+    ["Beacon of Light"] = { dur = 60, prio = 85, cat = "HOT" }, ["Faro di Luce"] = { dur = 60, prio = 85, cat = "HOT" },
+    ["Holy Shield"] = { dur = 10, prio = 80, cat = "HOT", selfOnly = true }, ["Scudo Benedetto"] = { dur = 10, prio = 80, cat = "HOT", selfOnly = true },
+    ["Divine Shield"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Scudo Divino"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Divine Protection"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Protezione Divina"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Avenging Wrath"] = { dur = 20, prio = 72, cat = "COMBAT", selfOnly = true }, ["Ira Vendicatrice"] = { dur = 20, prio = 72, cat = "COMBAT", selfOnly = true },
+    ["Divine Plea"] = { dur = 15, prio = 65, cat = "COMBAT", selfOnly = true }, ["Supplica Divina"] = { dur = 15, prio = 65, cat = "COMBAT", selfOnly = true },
+    -- Priest
+    ["Power Word: Shield"] = { dur = 30, prio = 85, cat = "HOT" }, ["Parola del Potere: Scudo"] = { dur = 30, prio = 85, cat = "HOT" },
+    ["Renew"] = { dur = 15, prio = 80, cat = "HOT" }, ["Rinnovamento"] = { dur = 15, prio = 80, cat = "HOT" },
+    ["Prayer of Mending"] = { dur = 30, prio = 82, cat = "HOT" }, ["Preghiera di Guarigione"] = { dur = 30, prio = 82, cat = "HOT" },
+    ["Power Word: Fortitude"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Parola del Potere: Fermezza"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Prayer of Fortitude"] = { dur = 3600, prio = 48, cat = "PLAYER_BUFF", group = true },
+    ["Divine Spirit"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Spirito Divino"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Shadow Protection"] = { dur = 600, prio = 45, cat = "PLAYER_BUFF" }, ["Protezione dall'Ombra"] = { dur = 600, prio = 45, cat = "PLAYER_BUFF" },
+    ["Fear Ward"] = { dur = 180, prio = 90, cat = "EXTERNAL" }, ["Difesa dalla Paura"] = { dur = 180, prio = 90, cat = "EXTERNAL" },
+    ["Pain Suppression"] = { dur = 8, prio = 100, cat = "DEFENSIVE" }, ["Soppressione del Dolore"] = { dur = 8, prio = 100, cat = "DEFENSIVE" },
+    ["Guardian Spirit"] = { dur = 10, prio = 100, cat = "DEFENSIVE" }, ["Spirito Guardiano"] = { dur = 10, prio = 100, cat = "DEFENSIVE" },
+    ["Power Infusion"] = { dur = 15, prio = 90, cat = "EXTERNAL" }, ["Infusione di Potere"] = { dur = 15, prio = 90, cat = "EXTERNAL" },
+    ["Dispersion"] = { dur = 6, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Dispersione"] = { dur = 6, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    -- Druid
+    ["Rejuvenation"] = { dur = 15, prio = 80, cat = "HOT" }, ["Ringiovanimento"] = { dur = 15, prio = 80, cat = "HOT" },
+    ["Regrowth"] = { dur = 21, prio = 80, cat = "HOT" }, ["Ricrescita"] = { dur = 21, prio = 80, cat = "HOT" },
+    ["Lifebloom"] = { dur = 7, prio = 82, cat = "HOT" }, ["Fiore di Vita"] = { dur = 7, prio = 82, cat = "HOT" },
+    ["Wild Growth"] = { dur = 7, prio = 82, cat = "HOT", group = true }, ["Crescita Rigogliosa"] = { dur = 7, prio = 82, cat = "HOT", group = true },
+    ["Mark of the Wild"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" }, ["Marchio Selvaggio"] = { dur = 1800, prio = 48, cat = "PLAYER_BUFF" },
+    ["Gift of the Wild"] = { dur = 3600, prio = 48, cat = "PLAYER_BUFF", group = true },
+    ["Innervate"] = { dur = 10, prio = 90, cat = "EXTERNAL" }, ["Innervazione"] = { dur = 10, prio = 90, cat = "EXTERNAL" },
+    ["Barkskin"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Pelledura"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Survival Instincts"] = { dur = 20, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Istinto di Sopravvivenza"] = { dur = 20, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    -- Shaman
+    ["Earth Shield"] = { dur = 600, prio = 85, cat = "HOT" }, ["Scudo di Terra"] = { dur = 600, prio = 85, cat = "HOT" },
+    ["Riptide"] = { dur = 15, prio = 80, cat = "HOT" }, ["Risacca"] = { dur = 15, prio = 80, cat = "HOT" },
+    ["Bloodlust"] = { dur = 40, prio = 100, cat = "DEFENSIVE", group = true }, ["Brama di Sangue"] = { dur = 40, prio = 100, cat = "DEFENSIVE", group = true },
+    ["Heroism"] = { dur = 40, prio = 100, cat = "DEFENSIVE", group = true }, ["Eroismo"] = { dur = 40, prio = 100, cat = "DEFENSIVE", group = true },
+    -- Mage / Warrior / Rogue / DK
+    ["Arcane Intellect"] = { dur = 1800, prio = 45, cat = "PLAYER_BUFF" }, ["Intelletto Arcano"] = { dur = 1800, prio = 45, cat = "PLAYER_BUFF" },
+    ["Arcane Brilliance"] = { dur = 3600, prio = 45, cat = "PLAYER_BUFF", group = true },
+    ["Ice Block"] = { dur = 10, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Blocco di Ghiaccio"] = { dur = 10, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Shield Wall"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Muro di Scudi"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Last Stand"] = { dur = 20, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Ultima Difesa"] = { dur = 20, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Battle Shout"] = { dur = 120, prio = 65, cat = "COMBAT", group = true }, ["Urlo di Battaglia"] = { dur = 120, prio = 65, cat = "COMBAT", group = true },
+    ["Commanding Shout"] = { dur = 120, prio = 65, cat = "COMBAT", group = true }, ["Urlo di Comando"] = { dur = 120, prio = 65, cat = "COMBAT", group = true },
+    ["Anti-Magic Shell"] = { dur = 5, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Scudo Antimagia"] = { dur = 5, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Icebound Fortitude"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true }, ["Fermezza Glaciale"] = { dur = 12, prio = 100, cat = "DEFENSIVE", selfOnly = true },
+    ["Evasion"] = { dur = 15, prio = 95, cat = "DEFENSIVE", selfOnly = true }, ["Evasione"] = { dur = 15, prio = 95, cat = "DEFENSIVE", selfOnly = true },
+    ["Cloak of Shadows"] = { dur = 5, prio = 98, cat = "DEFENSIVE", selfOnly = true }, ["Manto d'Ombra"] = { dur = 5, prio = 98, cat = "DEFENSIVE", selfOnly = true },
+    ["Abolish Poison"] = { dur = 12, prio = 78, cat = "HOT" }, ["Abolizione del Veleno"] = { dur = 12, prio = 78, cat = "HOT" },
+    ["Abolish Disease"] = { dur = 20, prio = 78, cat = "HOT" }, ["Abolizione della Malattia"] = { dur = 20, prio = 78, cat = "HOT" },
+}
+
+local COMBAT_DISPEL_SPELLS = {
+    ["Cleanse"] = { Magic = true, Poison = true, Disease = true }, ["Purificazione"] = { Magic = true, Poison = true, Disease = true },
+    ["Purify"] = { Poison = true, Disease = true }, ["Purifica"] = { Poison = true, Disease = true },
+    ["Dispel Magic"] = { Magic = true }, ["Dissoluzione Magia"] = { Magic = true }, ["Dissolvi Magia"] = { Magic = true },
+    ["Cure Disease"] = { Disease = true }, ["Cura Malattia"] = { Disease = true },
+    ["Abolish Disease"] = { Disease = true }, ["Abolizione della Malattia"] = { Disease = true },
+    ["Cure Poison"] = { Poison = true }, ["Cura Veleno"] = { Poison = true },
+    ["Abolish Poison"] = { Poison = true }, ["Abolizione del Veleno"] = { Poison = true },
+    ["Remove Curse"] = { Curse = true }, ["Rimuovi Maledizione"] = { Curse = true },
+    ["Remove Lesser Curse"] = { Curse = true }, ["Rimozione Maledizione Minore"] = { Curse = true },
+    ["Cleanse Spirit"] = { Curse = true, Poison = true, Disease = true }, ["Purificazione Spirituale"] = { Curse = true, Poison = true, Disease = true },
+}
+
+local function GetSpellNameAndIconSafe(spellId)
+    if not IsAccessibleVal(spellId) then return nil, nil end
+    local name, icon
+    if C_Spell and C_Spell.GetSpellInfo then
+        local okI, info = pcall(C_Spell.GetSpellInfo, spellId)
+        if okI and type(info) == "table" then
+            name = IsSafeStr(info.name) and info.name or nil
+            icon = IsAccessibleVal(info.iconID) and info.iconID or nil
+        end
+    end
+    if not name and GetSpellInfo then
+        local okS, sName, _, sIcon = pcall(GetSpellInfo, spellId)
+        if okS then
+            name = IsSafeStr(sName) and sName or nil
+            icon = IsAccessibleVal(sIcon) and sIcon or nil
+        end
+    end
+    if not icon and C_Spell and C_Spell.GetSpellTexture then
+        local okT, tx = pcall(C_Spell.GetSpellTexture, spellId)
+        if okT and IsAccessibleVal(tx) then icon = tx end
+    end
+    return name, icon
+end
+
+local function StampCombatCastBuff(unit, casterUnit, spellName, spellId, icon, meta)
+    if not unit or not SafeUnitExists(unit) then return end
+    local uKey = GetUnitCacheKey(unit)
+    if not uKey then return end
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    combatCastBuffsByKey[uKey] = combatCastBuffsByKey[uKey] or {}
+    local list = combatCastBuffsByKey[uKey]
+    local isMine = SafeUnitIsUnit(casterUnit, "player")
+    for idx = #list, 1, -1 do
+        local ex = list[idx]
+        if (ex.expirationTime and ex.expirationTime > 0 and ex.expirationTime <= now)
+            or (spellName and (ex.readableName == spellName or ex.name == spellName))
+            or (spellId and ex.spellId == spellId) then
+            table.remove(list, idx)
+        end
+    end
+    list[#list + 1] = {
+        index          = 1,
+        auraFilter     = "COMBAT_CAST",
+        name           = spellName or "Buff",
+        readableName   = spellName,
+        icon           = icon or "Interface\\Icons\\INV_Misc_QuestionMark",
+        rawIcon        = icon or "Interface\\Icons\\INV_Misc_QuestionMark",
+        count          = 1,
+        duration       = meta.dur or 15,
+        expirationTime = (meta.dur and meta.dur > 0) and (now + meta.dur) or 0,
+        source         = casterUnit,
+        isPlayerBuff   = isMine,
+        isVerifiedMine = isMine,
+        spellId        = spellId,
+        priority       = meta.prio or 60,
+        dbmCat         = meta.cat or "COMBAT",
+    }
+end
+
+local function HandleCombatSpellCastSent(casterUnit, targetName, castGUID, spellId)
+    if not IsSafeStr(castGUID) then return end
+    pendingCastTargets[castGUID] = {
+        targetName = IsSafeStr(targetName) and targetName or nil,
+        spellId    = IsAccessibleVal(spellId) and spellId or nil,
+        ts         = (GetTime and SafeCall(GetTime)) or 0,
+    }
+end
+
+local function HandleCombatSpellCastSucceeded(casterUnit, castGUID, spellId)
+    if not casterUnit or not (SafeUnitIsUnit(casterUnit, "player") or tostring(casterUnit):match("^party%d+$")) then
+        return
+    end
+    local pending = IsSafeStr(castGUID) and pendingCastTargets[castGUID] or nil
+    if IsSafeStr(castGUID) then pendingCastTargets[castGUID] = nil end
+    local resolvedSpellId = IsAccessibleVal(spellId) and spellId or (pending and pending.spellId) or nil
+    local spellName, spellIcon = GetSpellNameAndIconSafe(resolvedSpellId)
+    if not spellName then return end
+
+    local dispelSchools = COMBAT_DISPEL_SPELLS[spellName]
+    local targetUnit = (pending and pending.targetName and ResolvePartyUnitByName(pending.targetName)) or nil
+    if not targetUnit and SafeUnitIsUnit(casterUnit, "player") then
+        if SafeUnitExists("target") and SafeBoolean(SafeCall(UnitIsFriend, "player", "target"), false) == true then
+            for _, u in ipairs(GRID_UNITS) do
+                if SafeUnitExists(u) and SafeUnitIsUnit("target", u) then
+                    targetUnit = u
+                    break
+                end
+            end
+        end
+    end
+    if not targetUnit then targetUnit = casterUnit end
+
+    if dispelSchools and targetUnit then
+        local tKey = GetUnitCacheKey(targetUnit)
+        local debList = tKey and combatDebuffCacheByKey[tKey]
+        if type(debList) == "table" then
+            for idx = #debList, 1, -1 do
+                local d = debList[idx]
+                if d and d.dispelType and dispelSchools[d.dispelType] then
+                    table.remove(debList, idx)
+                end
+            end
+        end
+    end
+
+    local meta = COMBAT_CAST_BUFF_SPELLS[spellName]
+    if meta then
+        if meta.group then
+            for _, u in ipairs(GRID_UNITS) do
+                if SafeUnitExists(u) then
+                    StampCombatCastBuff(u, casterUnit, spellName, resolvedSpellId, spellIcon, meta)
+                end
+            end
+        elseif meta.selfOnly then
+            StampCombatCastBuff(casterUnit, casterUnit, spellName, resolvedSpellId, spellIcon, meta)
+        else
+            StampCombatCastBuff(targetUnit, casterUnit, spellName, resolvedSpellId, spellIcon, meta)
+        end
+    end
+end
+
+function FP:GetCombatFallbackBuffs(unit)
+    local out = {}
+    if not unit or not SafeUnitExists(unit) then return out end
+    local uKey = GetUnitCacheKey(unit)
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    local seenNames = {}
+    local seenIcons = {}
+
+    local function PushEntry(entry)
+        if not entry then return end
+        if entry.expirationTime and entry.expirationTime > 0 and entry.expirationTime <= now then
+            return
+        end
+        local nm = entry.readableName or entry.name
+        if nm and nm ~= "Buff" and seenNames[nm] then return end
+        if IsAccessibleVal(entry.rawIcon) and seenIcons[entry.rawIcon] then return end
+        if nm and nm ~= "Buff" then seenNames[nm] = true end
+        if IsAccessibleVal(entry.rawIcon) then seenIcons[entry.rawIcon] = true end
+        out[#out + 1] = entry
+    end
+
+    local castList = uKey and combatCastBuffsByKey[uKey]
+    if type(castList) == "table" then
+        for idx = #castList, 1, -1 do
+            if castList[idx].expirationTime and castList[idx].expirationTime > 0 and castList[idx].expirationTime <= now then
+                table.remove(castList, idx)
+            else
+                PushEntry(castList[idx])
+            end
+        end
+    end
+
+    local cached = uKey and combatBuffCacheByKey[uKey]
+    if type(cached) == "table" and type(cached.buffs) == "table" then
+        for _, entry in ipairs(cached.buffs) do
+            PushEntry(entry)
+        end
+    end
+
+    if SafeUnitIsUnit(unit, "player") then
+        local liveFrames = CollectBlizzardPlayerBuffFrames()
+        if playerPreCombatBuffFrameCount ~= nil then
+            if #liveFrames > playerPreCombatBuffFrameCount then
+                for idx = playerPreCombatBuffFrameCount + 1, #liveFrames do
+                    local lf = liveFrames[idx]
+                    out[#out + 1] = {
+                        index          = idx,
+                        auraFilter     = "BLIZZ_BUFF_MIRROR",
+                        name           = "Buff",
+                        icon           = lf.icon,
+                        rawIcon        = lf.rawIcon,
+                        count          = 0,
+                        duration       = 0,
+                        expirationTime = 0,
+                        isPlayerBuff   = true,
+                        isVerifiedMine = false,
+                        priority       = 84,
+                        dbmCat         = "COMBAT",
+                    }
+                end
+            end
+        elseif #out == 0 then
+            for idx = 1, math.min(3, #liveFrames) do
+                local lf = liveFrames[idx]
+                out[#out + 1] = {
+                    index          = idx,
+                    auraFilter     = "BLIZZ_BUFF_MIRROR",
+                    name           = "Buff",
+                    icon           = lf.icon,
+                    rawIcon        = lf.rawIcon,
+                    count          = 0,
+                    duration       = 0,
+                    expirationTime = 0,
+                    isPlayerBuff   = false,
+                    isVerifiedMine = false,
+                    priority       = 60,
+                    dbmCat         = "COMBAT",
+                }
+            end
+        end
+    end
+
+    pcall(function()
+        table.sort(out, function(a, b)
+            local aV = SafeBoolean(a.isVerifiedMine, false)
+            local bV = SafeBoolean(b.isVerifiedMine, false)
+            if aV and not bV then return true end
+            if not aV and bV then return false end
+            return (a.priority or 0) > (b.priority or 0)
+        end)
+    end)
+    return out
+end
+
+function FP:GetCombatFallbackDebuffs(unit, dispels)
+    local out = {}
+    if not unit or not SafeUnitExists(unit) then return out end
+    local uKey = GetUnitCacheKey(unit)
+    local now = (GetTime and SafeCall(GetTime)) or 0
+
+    local blizz = CollectBlizzardDebuffFrames(unit, dispels)
+    local cached = uKey and combatDebuffCacheByKey[uKey]
+    if type(cached) == "table" then
+        for idx = #cached, 1, -1 do
+            if cached[idx].expirationTime and cached[idx].expirationTime > 0 and cached[idx].expirationTime <= now then
+                table.remove(cached, idx)
+            end
+        end
+    end
+
+    if #blizz > 0 then
+        for idx, bEntry in ipairs(blizz) do
+            local cMatch = type(cached) == "table" and cached[idx] or nil
+            if cMatch and not bEntry.dispelTypeVerified and cMatch.dispelType and cMatch.dispelType ~= "none" then
+                bEntry.name = cMatch.name or bEntry.name
+                bEntry.dispelType = cMatch.dispelType
+                bEntry.dispelTypeVerified = cMatch.dispelTypeVerified
+                bEntry.canDispel = (dispels and dispels[cMatch.dispelType] == true) or cMatch.canDispel
+                bEntry.duration = cMatch.duration or 0
+                bEntry.expirationTime = cMatch.expirationTime or 0
+                bEntry.spellId = cMatch.spellId
+            end
+            out[#out + 1] = bEntry
+        end
+    elseif type(cached) == "table" and #cached > 0 then
+        for _, cEntry in ipairs(cached) do
+            out[#out + 1] = cEntry
+        end
+    end
+    return out
+end
+
 local function SafeReadDebuffAura(unit, aura)
     local okI, rawInstanceID = pcall(function() return aura.auraInstanceID end)
     if not okI then rawInstanceID = nil end
@@ -875,12 +1437,17 @@ local function GetPartyUnitDebuffs(unit)
         return "SECRET_UNVERIFIED", nil
     end
 
+    local apiBlocked = false
     local filterDispellableIDs = {}
     local filterEntries = {}
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         for i = 1, 16 do
             local okF, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL|RAID_PLAYER_DISPELLABLE")
-            if not okF or type(aura) ~= "table" then break end
+            if not okF then
+                apiBlocked = true
+                break
+            end
+            if type(aura) ~= "table" then break end
             local f = SafeReadDebuffAura(unit, aura)
             if f.safeName and nonDispellable[f.safeName] then
                 if f.safeInstanceID then knownDebuffSchools[f.safeInstanceID] = false end
@@ -935,7 +1502,11 @@ local function GetPartyUnitDebuffs(unit)
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         for i = 1, 16 do
             local okC, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL")
-            if not okC or type(aura) ~= "table" then break end
+            if not okC then
+                apiBlocked = true
+                break
+            end
+            if type(aura) ~= "table" then break end
             local f = SafeReadDebuffAura(unit, aura)
             local isNonDispellable = (f.safeName and nonDispellable[f.safeName]) and true or false
             if isNonDispellable then
@@ -1009,6 +1580,11 @@ local function GetPartyUnitDebuffs(unit)
         end
     end
 
+    local uKey = GetUnitCacheKey(unit)
+    if apiBlocked then
+        return FP:GetCombatFallbackDebuffs(unit, dispels)
+    end
+
     if not anyCanDispelFound and #filterEntries > 0 then
         for idx = #filterEntries, 1, -1 do
             table.insert(debuffs, 1, filterEntries[idx])
@@ -1029,6 +1605,14 @@ local function GetPartyUnitDebuffs(unit)
             return (a.index or 0) < (b.index or 0)
         end)
     end)
+
+    if uKey then
+        local cachedList = {}
+        for idx = 1, #debuffs do
+            cachedList[idx] = debuffs[idx]
+        end
+        combatDebuffCacheByKey[uKey] = cachedList
+    end
 
     return debuffs
 end
@@ -1086,34 +1670,6 @@ local function SafeReadBuffAura(aura, unit)
         spellId        = SafeNumber(rawSpell, nil),
         rawInstanceID  = rawInstId,
     }
-end
-
--- Remembers pre-combat aura classifications by auraInstanceID so Secret Values in combat
--- neither resurrect passive clutter (e.g. Auras / Find Minerals) nor drop active player buffs.
-local knownAuraMetaByUnit = {}
-local lastGuidByUnit = {}
-local lastNameByUnit = {}
-local lastGuidByName = {}
-
-local function RememberUnitIdentity(unit, guid, name)
-    if not unit then return end
-    if guid then
-        lastGuidByUnit[unit] = guid
-    end
-    if name then
-        lastNameByUnit[unit] = name
-        if guid then
-            lastGuidByName[name] = guid
-        end
-    end
-end
-
-local GRID_UNITS = { "player", "party1", "party2", "party3", "party4" }
-
-local function ClearUnitSlotMetadata(unit)
-    if unit and knownAuraMetaByUnit[unit] then
-        knownAuraMetaByUnit[unit] = nil
-    end
 end
 
 local function SyncGuidCacheOnRosterUpdate()
@@ -1295,6 +1851,7 @@ local function GetPartyUnitBuffs(unit)
     local okE, exists = pcall(UnitExists, unit)
     if not okE or SafeBoolean(exists, false) ~= true then return buffs end
 
+    local apiBlocked = false
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
         local seenInst = {}
         local seenByKey = {}
@@ -1302,7 +1859,11 @@ local function GetPartyUnitBuffs(unit)
         local function CollectFiltered(auraFilter, filterPrio, filterCat, isPlayerFilter, collectFallback)
             for i = 1, 40 do
                 local okC, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, auraFilter)
-                if not okC or type(aura) ~= "table" then break end
+                if not okC then
+                    apiBlocked = true
+                    break
+                end
+                if type(aura) ~= "table" then break end
                 local f = SafeReadBuffAura(aura, unit)
                 if IsSecretVal(f.rawIcon) or f.rawIcon ~= nil or f.icon ~= nil then
                     local instKey = IsAccessibleVal(f.rawInstanceID) and f.rawInstanceID or nil
@@ -1383,6 +1944,11 @@ local function GetPartyUnitBuffs(unit)
         end
     end
 
+    local uKey = GetUnitCacheKey(unit)
+    if apiBlocked then
+        return FP:GetCombatFallbackBuffs(unit)
+    end
+
     -- Sort buffs: confirmed player-cast buffs FIRST, then DBM importance tier, then aura index
     pcall(function()
         table.sort(buffs, function(a, b)
@@ -1400,6 +1966,22 @@ local function GetPartyUnitBuffs(unit)
             return (a.index or 0) < (b.index or 0)
         end)
     end)
+
+    if uKey then
+        local snapshot = {}
+        for idx = 1, math.min(#buffs, 8) do
+            snapshot[idx] = buffs[idx]
+        end
+        combatBuffCacheByKey[uKey] = {
+            buffs   = snapshot,
+            savedAt = (GetTime and SafeCall(GetTime)) or 0,
+        }
+        combatCastBuffsByKey[uKey] = nil
+    end
+    if SafeUnitIsUnit(unit, "player") then
+        local liveBlizz = CollectBlizzardPlayerBuffFrames()
+        playerPreCombatBuffFrameCount = #liveBlizz
+    end
 
     return buffs
 end
@@ -3342,9 +3924,10 @@ SafeRegisterEvent(evFrame, "CHARACTER_POINTS_CHANGED")
 SafeRegisterEvent(evFrame, "SPELLS_CHANGED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
+SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SENT")
 SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SUCCEEDED")
 
-evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, ...)
+evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
     local okEv, errEv = pcall(function()
         if event == "PLAYER_LOGIN" then
             HookBlizzardUnitFrames()
@@ -3359,6 +3942,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, ...)
             end
             if FP.OnPartyDebugCombatStart then FP:OnPartyDebugCombatStart() end
         elseif event == "PLAYER_REGEN_ENABLED" then
+            pendingCastTargets = {}
             RefreshAllGridDispelBindings()
             if FP.RefreshPartyGridLock then FP:RefreshPartyGridLock() end
             if pendingCombatGridSync then
@@ -3375,6 +3959,11 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, ...)
                 lastGuidByUnit = {}
                 lastNameByUnit = {}
                 lastGuidByName = {}
+                combatBuffCacheByKey = {}
+                combatCastBuffsByKey = {}
+                combatDebuffCacheByKey = {}
+                pendingCastTargets = {}
+                playerPreCombatBuffFrameCount = nil
                 for _, u in ipairs(GRID_UNITS) do
                     ClearUnitSlotMetadata(u)
                 end
@@ -3446,9 +4035,15 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, ...)
             end
         elseif event == "INSPECT_READY" then
             HandleInspectReady(arg1)
+        elseif event == "UNIT_SPELLCAST_SENT" then
+            pcall(HandleCombatSpellCastSent, arg1, arg2, arg3, arg4)
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
             if FP.RecordCombatSpellCastEvent and InCombatLockdown and InCombatLockdown() then
                 pcall(FP.RecordCombatSpellCastEvent, FP, arg1, arg2, arg3)
+            end
+            pcall(HandleCombatSpellCastSucceeded, arg1, arg2, arg3)
+            if IsGridPartyEnabled() and arg1 and (arg1:match("^party%d+$") or arg1 == "player") then
+                UpdatePartyGrid()
             end
         elseif event == "PLAYER_TALENT_UPDATE" or event == "CHARACTER_POINTS_CHANGED" then
             RefreshAllGridDispelBindings()
@@ -4296,9 +4891,6 @@ function FP:TickPartyCombatDebug(elapsed)
                 combatDebugState.inCombatArmed = false
                 combatDebugState.autoCapturedOnce = true
                 pcall(FP.DumpPartyAuraDebug, FP, "AUTO_COMBAT_1.6s", false)
-                if FP.Print then
-                    FP:Print("|cff00ff96[NK-LOG]|r Snapshot combat catturato! Digita |cffffff00/nkparty log|r o |cffffff00/reload|r per analizzarlo.")
-                end
             end
         end
     elseif not combatDebugState.preSaved and IsClassFeaturesEnabled() then
