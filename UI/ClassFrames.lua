@@ -3344,7 +3344,7 @@ SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
 SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SUCCEEDED")
 
-evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
+evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, ...)
     local okEv, errEv = pcall(function()
         if event == "PLAYER_LOGIN" then
             HookBlizzardUnitFrames()
@@ -3447,7 +3447,6 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
         elseif event == "INSPECT_READY" then
             HandleInspectReady(arg1)
         elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
-            local arg3 = ...
             if FP.RecordCombatSpellCastEvent and InCombatLockdown and InCombatLockdown() then
                 pcall(FP.RecordCombatSpellCastEvent, FP, arg1, arg2, arg3)
             end
