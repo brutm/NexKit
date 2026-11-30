@@ -12,6 +12,10 @@ local waypointMapID, waypointX, waypointY, waypointTitle
 local waypointAction, waypointQuestID
 local proxState = { allow = false, accum = 0, lastAt = 0, qid = nil, mapID = nil, x = nil, y = nil }
 local isInternalWaypointSync = false
+local lastInternalSuperTrackQID = nil
+local lastInternalSuperTrackAt = 0
+local pendingBlizzardQuestSync = nil
+local lastObservedSelQuest = nil
 local lastRouteStepIndex = nil
 local UPDATE_INTERVAL = 0.033 -- ~30 FPS
 local elapsed_accum = 0
@@ -2247,7 +2251,10 @@ local function GetOrCreateExtraPin(index, parent)
 
     ep:SetScript("OnClick", function(self)
         if self.questID and self.questID > 0 then
-            FP:FocusQuestByID(self.questID, true)
+            if FP.skippedSyncQuests then
+                FP.skippedSyncQuests[self.questID] = nil
+            end
+            FP:FocusQuestByID(self.questID, true, true)
         elseif self.stepData and FP.FocusTrackerStep then
             FP:FocusTrackerStep(self.stepData)
         end
@@ -3090,18 +3097,145 @@ function FP:TogglePlayerCoords()
         or (self.L["COORDS_DISABLED"] or "Real-time coordinates disabled."))
 end
 
-function FP:SetSuperTrackedQuestSafe(questID)
-    if not questID or questID <= 0 then return end
-    self.selectedQuestID = questID
+local function GetQuestLogIndexCompat(questID)
+    if not IsSafeNum(questID) or questID <= 0 then return nil end
+    if C_QuestLog and C_QuestLog.GetLogIndexForQuestID then
+        local ok, idx = pcall(C_QuestLog.GetLogIndexForQuestID, questID)
+        if ok and IsSafeNum(idx) and idx > 0 then
+            return idx
+        end
+    end
+    if GetQuestLogIndexByID then
+        local ok, idx = pcall(GetQuestLogIndexByID, questID)
+        if ok and IsSafeNum(idx) and idx > 0 then
+            return idx
+        end
+    end
+    return nil
+end
+
+local function SyncBlizzardQuestState(questID, opts)
+    if not IsSafeNum(questID) or questID <= 0 then return false end
+    local inLog = (FP.IsQuestInLog and FP:IsQuestInLog(questID)) or (GetQuestLogIndexCompat(questID) ~= nil)
+    if not inLog then
+        return false
+    end
+
+    local ensureWatch = (type(opts) == "table" and opts.ensureWatch == true) or (opts == true)
+    local isPassive = (type(opts) == "table" and opts.passive == true)
+    local selectInLog = (type(opts) == "table" and opts.selectInLog == true) or (not isPassive)
+
+    if InCombatLockdown and InCombatLockdown() then
+        pendingBlizzardQuestSync = {
+            questID = questID,
+            ensureWatch = ensureWatch,
+            selectInLog = selectInLog,
+            passive = isPassive,
+        }
+        return false
+    end
+    pendingBlizzardQuestSync = nil
+
+    if ensureWatch then
+        if C_QuestLog and C_QuestLog.GetQuestWatchType and C_QuestLog.AddQuestWatch then
+            local okW, wType = pcall(C_QuestLog.GetQuestWatchType, questID)
+            if okW and wType == nil then
+                pcall(C_QuestLog.AddQuestWatch, questID)
+            end
+        elseif AddQuestWatch and IsQuestWatched then
+            local logIdx = GetQuestLogIndexCompat(questID)
+            if logIdx then
+                local okW, watched = pcall(IsQuestWatched, logIdx)
+                if okW and not watched then
+                    pcall(AddQuestWatch, logIdx)
+                end
+            end
+        end
+    end
+
+    if C_SuperTrack and C_SuperTrack.SetSuperTrackedQuestID then
+        local curSuper = 0
+        if C_SuperTrack.GetSuperTrackedQuestID then
+            local okS, sId = pcall(C_SuperTrack.GetSuperTrackedQuestID)
+            if okS and IsSafeNum(sId) then
+                curSuper = sId
+            end
+        end
+        if curSuper ~= questID then
+            isInternalWaypointSync = true
+            lastInternalSuperTrackQID = questID
+            lastInternalSuperTrackAt = (GetTime and GetTime()) or 0
+            pcall(C_SuperTrack.SetSuperTrackedQuestID, questID)
+            isInternalWaypointSync = false
+        end
+    end
+
+    local mapOpen = WorldMapFrame and not IsForbiddenObj(WorldMapFrame) and WorldMapFrame:IsShown()
+    local logOpen = QuestLogFrame and not IsForbiddenObj(QuestLogFrame) and QuestLogFrame:IsShown()
+    if selectInLog or (not mapOpen and not logOpen) then
+        local curSel = nil
+        if C_QuestLog and C_QuestLog.GetSelectedQuest then
+            local okQ, q = pcall(C_QuestLog.GetSelectedQuest)
+            if okQ and IsSafeNum(q) then
+                curSel = q
+            end
+        end
+        local logIdx = GetQuestLogIndexCompat(questID)
+        local curClassicSel = nil
+        if GetQuestLogSelection then
+            local okC, cIdx = pcall(GetQuestLogSelection)
+            if okC and IsSafeNum(cIdx) then
+                curClassicSel = cIdx
+            end
+        end
+        lastObservedSelQuest = questID
+        if curSel ~= questID or (logIdx and curClassicSel ~= logIdx) then
+            if C_QuestLog and C_QuestLog.SetSelectedQuest then
+                pcall(C_QuestLog.SetSelectedQuest, questID)
+            end
+            if logIdx and SelectQuestLogEntry then
+                local postSel = nil
+                if GetQuestLogSelection then
+                    local okPost, pIdx = pcall(GetQuestLogSelection)
+                    if okPost and IsSafeNum(pIdx) then
+                        postSel = pIdx
+                    end
+                end
+                if postSel ~= logIdx then
+                    pcall(SelectQuestLogEntry, logIdx)
+                end
+            end
+        end
+    end
+
+    return true
+end
+
+function FP:SetSuperTrackedQuestSafe(questID, opts)
+    if not questID or questID <= 0 then return false end
+    if type(opts) == "table" and opts.pinSelected == true then
+        self.selectedQuestID = questID
+    elseif opts == nil and not (self.IsQuestSyncActive and self:IsQuestSyncActive()) then
+        self.selectedQuestID = questID
+    end
+    return SyncBlizzardQuestState(questID, opts)
 end
 
 function FP:ClearSelectedQuestOverride()
     self.selectedQuestID = nil
 end
 
-function FP:FocusQuestByID(questID, keepBlizzardTrack)
+function FP:FocusQuestByID(questID, keepBlizzardTrack, ensureWatch, passiveSelect)
     if not questID or questID <= 0 then return false end
     self.selectedQuestID = questID
+
+    if keepBlizzardTrack ~= false then
+        SyncBlizzardQuestState(questID, {
+            ensureWatch = (ensureWatch == true),
+            selectInLog = (passiveSelect ~= true),
+            passive     = (passiveSelect == true),
+        })
+    end
 
     if self.IsQuestSyncActive and self:IsQuestSyncActive() and self.RebuildQuestSyncRoute then
         self:RebuildQuestSyncRoute()
@@ -3133,12 +3267,15 @@ end
 function FP:FocusTrackerStep(step)
     if not step then return end
     self.selectedQuestID = step.questId
+    if step.questId and self.skippedSyncQuests then
+        self.skippedSyncQuests[step.questId] = nil
+    end
     local inLog = step.questId and self.IsQuestInLog and self:IsQuestInLog(step.questId)
     if inLog then
-        self:SetSuperTrackedQuestSafe(step.questId)
+        self:SetSuperTrackedQuestSafe(step.questId, { ensureWatch = true, selectInLog = true })
     end
     if self.IsQuestSyncActive and self:IsQuestSyncActive() and step.questId then
-        if self:FocusQuestByID(step.questId, inLog) then
+        if self:FocusQuestByID(step.questId, inLog, inLog) then
             return
         end
         if not (step.mapID and step.x and step.y) then
@@ -3149,7 +3286,7 @@ function FP:FocusTrackerStep(step)
     if step.mapID and step.x and step.y then
         self:SetWaypoint(step.mapID, step.x, step.y, ResolveStepWaypointTitle(step), step.action, step.questId, inLog)
     elseif step.questId then
-        self:FocusQuestByID(step.questId, inLog)
+        self:FocusQuestByID(step.questId, inLog, inLog)
     end
 end
 
@@ -3171,7 +3308,7 @@ local function OnStepChanged(step)
         if not stillInLog or alreadyDone then
             FP.selectedQuestID = nil
         elseif not stepChanged or (FP.IsQuestSyncActive and FP:IsQuestSyncActive()) then
-            if FP:FocusQuestByID(FP.selectedQuestID, true) then
+            if FP:FocusQuestByID(FP.selectedQuestID, true, false, true) then
                 return
             end
             if FP.activeRoute and FP.currentStepIndex and FP.activeRoute.steps then
@@ -3185,6 +3322,10 @@ local function OnStepChanged(step)
     if not step then
         FP:ClearWaypoint()
         return
+    end
+
+    if step.questId and FP.IsQuestInLog and FP:IsQuestInLog(step.questId) then
+        SyncBlizzardQuestState(step.questId, { passive = true })
     end
 
     if step.mapID and step.x and step.y then
@@ -3297,6 +3438,7 @@ questSelectionFrame:RegisterEvent("QUEST_WATCH_LIST_CHANGED")
 questSelectionFrame:RegisterEvent("QUEST_LOG_UPDATE")
 questSelectionFrame:RegisterEvent("PLAYER_LOGIN")
 questSelectionFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
+questSelectionFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 questSelectionFrame:RegisterEvent("ZONE_CHANGED")
 questSelectionFrame:RegisterEvent("ZONE_CHANGED_INDOORS")
 questSelectionFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
@@ -3310,7 +3452,6 @@ end
 
 local lastWorldMapShown = false
 local lastObservedMapID = nil
-local lastObservedSelQuest = nil
 local qSelAccum = 0
 questSelectionFrame:SetScript("OnUpdate", function(_, elapsed)
     local dt = elapsed or 0
@@ -3353,7 +3494,10 @@ questSelectionFrame:SetScript("OnUpdate", function(_, elapsed)
                 local mapOpen = WorldMapFrame and WorldMapFrame:IsShown()
                 local logOpen = QuestLogFrame and QuestLogFrame:IsShown()
                 if mapOpen or logOpen then
-                    FP:FocusQuestByID(selQ, true)
+                    if FP.skippedSyncQuests then
+                        FP.skippedSyncQuests[selQ] = nil
+                    end
+                    FP:FocusQuestByID(selQ, true, false, false)
                 end
             end
         end
@@ -3369,6 +3513,15 @@ questSelectionFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
         EnsureQuestLogSelectionHook()
         EnsureWorldMapHooks()
+        return
+    end
+
+    if event == "PLAYER_REGEN_ENABLED" then
+        if pendingBlizzardQuestSync and pendingBlizzardQuestSync.questID then
+            local pending = pendingBlizzardQuestSync
+            pendingBlizzardQuestSync = nil
+            SyncBlizzardQuestState(pending.questID, pending)
+        end
         return
     end
 
@@ -3399,7 +3552,15 @@ questSelectionFrame:SetScript("OnEvent", function(_, event)
         if isInternalWaypointSync then return end
         local qid = C_SuperTrack and C_SuperTrack.GetSuperTrackedQuestID and C_SuperTrack.GetSuperTrackedQuestID()
         if qid and qid > 0 then
-            FP:FocusQuestByID(qid, true)
+            local now = (GetTime and GetTime()) or 0
+            if qid == lastInternalSuperTrackQID and (now - lastInternalSuperTrackAt) < 0.25
+                and FP.selectedQuestID == qid and waypointQuestID == qid then
+                return
+            end
+            if FP.skippedSyncQuests then
+                FP.skippedSyncQuests[qid] = nil
+            end
+            FP:FocusQuestByID(qid, true, false, false)
         elseif FP.RepositionMapPin and WorldMapFrame and WorldMapFrame:IsShown() then
             FP:RepositionMapPin()
         end
@@ -3411,7 +3572,7 @@ questSelectionFrame:SetScript("OnEvent", function(_, event)
             if not stillInLog or alreadyDone then
                 FP.selectedQuestID = nil
             elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_POI_UPDATE" then
-                FP:FocusQuestByID(FP.selectedQuestID, true)
+                FP:FocusQuestByID(FP.selectedQuestID, true, false, true)
             end
         elseif event == "QUEST_POI_UPDATE" and not waypointMapID and FP.activeRoute and FP.currentStepIndex then
             local activeStep = FP.activeRoute.steps and FP.activeRoute.steps[FP.currentStepIndex]

@@ -437,10 +437,9 @@ function FP:UpdateCurrentStep()
                 NexusKitCharDB.currentStepIdx = FP.currentStepIndex or 1
             end
             local topStep = hasSteps and route.steps[1] or nil
-            if topStep and topStep.questId and not (topStep.mapID and topStep.x and topStep.y)
-                and not (InCombatLockdown and InCombatLockdown()) then
+            if topStep and topStep.questId and not (InCombatLockdown and InCombatLockdown()) then
                 if FP.SetSuperTrackedQuestSafe then
-                    FP:SetSuperTrackedQuestSafe(topStep.questId)
+                    FP:SetSuperTrackedQuestSafe(topStep.questId, { passive = true })
                 end
             end
             FP:OnStepChanged(topStep, FP.currentStepIndex)
