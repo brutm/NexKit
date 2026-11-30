@@ -61,6 +61,9 @@ local readyNpcNames = {}
 local readyNpcTitles = {}
 local finishedObjectives = {}
 local unfinishedObjectives = {}
+local tooltipVerifiedQuestIds = {}
+local tooltipVerifiedTitles = {}
+local tooltipVerifiedObjTexts = {}
 local runtimeMobRoleCache = {}
 local hasAnyIncompleteQuest = false
 local stepAction = nil
@@ -360,13 +363,39 @@ local function UnitMatchesObjective(lowerName, obj)
     return true
 end
 
-local function MatchesObjTable(lowerName, list)
+local function IsQuestTooltipVerified(item)
+    if not item then return false end
+    if item.role == "LOOT" then
+        local txt = Plain(item.text) and string.lower(item.text) or nil
+        if txt and tooltipVerifiedObjTexts[txt] then
+            return true
+        end
+        return false
+    end
+    if item.questId and tooltipVerifiedQuestIds[item.questId] then
+        return true
+    end
+    if Plain(item.questTitle) and item.questTitle ~= "" then
+        local norm = CleanTitle(item.questTitle)
+        if norm ~= "" and tooltipVerifiedTitles[norm] then
+            return true
+        end
+    end
+    return false
+end
+
+local function MatchesObjTable(lowerName, list, unit, respectTooltipVerified)
     if not Plain(lowerName) or lowerName == "" or type(list) ~= "table" then
         return false, nil, nil
     end
     for _, item in ipairs(list) do
-        if UnitMatchesObjective(lowerName, item) then
-            return true, item.role, item.questTitle
+        if not (respectTooltipVerified and IsQuestTooltipVerified(item)) then
+            if UnitMatchesObjective(lowerName, item) then
+                return true, item.role, item.questTitle
+            end
+            if item.role == "LOOT" and unit and FP.MatchesQuestLootMob and FP:MatchesQuestLootMob(unit, lowerName, item.text) then
+                return true, "LOOT", item.questTitle
+            end
         end
     end
     return false, nil, nil
@@ -405,6 +434,9 @@ local function RebuildQuestLookup()
     for k in pairs(readyNpcTitles) do readyNpcTitles[k] = nil end
     for i = #finishedObjectives, 1, -1 do finishedObjectives[i] = nil end
     for i = #unfinishedObjectives, 1, -1 do unfinishedObjectives[i] = nil end
+    for k in pairs(tooltipVerifiedQuestIds) do tooltipVerifiedQuestIds[k] = nil end
+    for k in pairs(tooltipVerifiedTitles) do tooltipVerifiedTitles[k] = nil end
+    for k in pairs(tooltipVerifiedObjTexts) do tooltipVerifiedObjTexts[k] = nil end
     for k in pairs(runtimeMobRoleCache) do runtimeMobRoleCache[k] = nil end
     hasAnyIncompleteQuest = false
 
@@ -733,20 +765,26 @@ local function InspectUnitTooltip(unit, lowerName)
         if isQuestCandidate then
             if lineQid and readyQuestIds[lineQid] then
                 hasReadyTitle = true
+                tooltipVerifiedQuestIds[lineQid] = true
                 lastSeenTitle = (type(readyQuestIds[lineQid]) == "string") and readyQuestIds[lineQid] or raw
             elseif lineQid and incompleteQuestIds[lineQid] then
                 sawIncompleteTitle = true
+                tooltipVerifiedQuestIds[lineQid] = true
                 lastSeenTitle = (type(incompleteQuestIds[lineQid]) == "string") and incompleteQuestIds[lineQid] or raw
             end
 
             if readyQuestTitles[norm] then
                 hasReadyTitle = true
+                tooltipVerifiedTitles[norm] = true
                 lastSeenTitle = (type(readyQuestTitles[norm]) == "string") and readyQuestTitles[norm] or raw
             elseif incompleteQuestTitles[norm] then
                 sawIncompleteTitle = true
+                tooltipVerifiedTitles[norm] = true
                 lastSeenTitle = (type(incompleteQuestTitles[norm]) == "string") and incompleteQuestTitles[norm] or raw
             elseif isQuestTitleLine then
                 lastSeenTitle = FormatQuestTitle(raw) or raw
+                local tNorm = CleanTitle(lastSeenTitle)
+                if tNorm ~= "" then tooltipVerifiedTitles[tNorm] = true end
             end
         end
 
@@ -773,6 +811,8 @@ local function InspectUnitTooltip(unit, lowerName)
                     for _, uo in ipairs(unfinishedObjectives) do
                         if uo.text and rawLower:find(uo.text, 1, true) then
                             detectedRole = uo.role
+                            tooltipVerifiedObjTexts[uo.text] = true
+                            if uo.questId then tooltipVerifiedQuestIds[uo.questId] = true end
                             if not detectedQuestTitle then
                                 detectedQuestTitle = uo.questTitle
                             end
@@ -780,6 +820,20 @@ local function InspectUnitTooltip(unit, lowerName)
                         end
                     end
                     detectedRole = detectedRole or "KILL"
+                end
+                if isLoot then
+                    for _, uo in ipairs(unfinishedObjectives) do
+                        if uo.text and uo.role == "LOOT" then
+                            local words = CleanObjectiveWords(uo.text)
+                            if #words > 0 and rawLower:find(words[1], 1, true) then
+                                tooltipVerifiedObjTexts[uo.text] = true
+                            end
+                        end
+                    end
+                end
+                if lastSeenTitle then
+                    local tNorm = CleanTitle(lastSeenTitle)
+                    if tNorm ~= "" then tooltipVerifiedTitles[tNorm] = true end
                 end
             end
         elseif isCompleteText then
@@ -850,18 +904,16 @@ local function ClassifyUnit(unit)
         return CheckTrackedReagent()
     end
 
-    -- If the unit's tooltip was successfully inspected and Blizzard confirmed it has NO quest objectives,
-    -- then this unit is definitively NOT an active quest objective.
-    if hasTooltipData then
-        return CheckTrackedReagent()
-    end
-
-    -- 5. Fallback for distant nameplates where tooltip data is not yet cached:
+    -- 5. Quest Log / Route Fallback:
+    -- Even when tooltip metadata ("Level 30", "Beast") loaded (`hasTooltipData`), Classic/TBC clients
+    -- do not always inject item-drop quest lines (e.g. Turtle Meat on Snapjaw).
+    -- If Blizzard's tooltip engine HAS already verified a specific quest on other mobs in-session,
+    -- we skip that quest here; otherwise match unfinished objectives & loot drop creatures cleanly.
     local isUnfinished, unfinRole, unfinQuest = false, nil, nil
-    local isFinished, finRole = false, nil
+    local isFinished = false
     if lowerName then
-        isUnfinished, unfinRole, unfinQuest = MatchesObjTable(lowerName, unfinishedObjectives)
-        isFinished, finRole = MatchesObjTable(lowerName, finishedObjectives)
+        isUnfinished, unfinRole, unfinQuest = MatchesObjTable(lowerName, unfinishedObjectives, unit, hasTooltipData)
+        isFinished = MatchesObjTable(lowerName, finishedObjectives, unit, hasTooltipData)
     end
 
     -- If this mob type matches a COMPLETED quest objective, check if it drops a tracked reagent
@@ -869,7 +921,7 @@ local function ClassifyUnit(unit)
         return CheckTrackedReagent()
     end
 
-    -- Direct Quest Log active objective match (strict word-based matcher)
+    -- Direct Quest Log active objective match (strict word matcher + loot drop creature matcher)
     if isUnfinished then
         return (unfinRole or "KILL"), unfinQuest
     end
@@ -879,13 +931,21 @@ local function ClassifyUnit(unit)
         local step = FP.activeRoute.steps[FP.currentStepIndex]
         if step and step.action == "COMPLETE" and Plain(step.text) then
             local stepQuestDone = step.questId and readyQuestIds[step.questId]
-            if not stepQuestDone then
-                local stepLower = string.lower(step.text)
+            local stepTitle = FormatQuestTitle(step.title) or (step.questId and type(incompleteQuestIds[step.questId]) == "string" and incompleteQuestIds[step.questId])
+            local stepLower = string.lower(step.text)
+            local isKill = stepLower:find("kill") or stepLower:find("slay") or stepLower:find("uccidi")
+            local verifiedByTooltip = hasTooltipData and IsQuestTooltipVerified({
+                questId = step.questId,
+                questTitle = stepTitle,
+                text = stepLower,
+                role = isKill and "KILL" or "LOOT",
+            })
+            if not stepQuestDone and not verifiedByTooltip then
                 local dummyObj = { text = stepLower }
                 if UnitMatchesObjective(lowerName, dummyObj) then
-                    local isKill = stepLower:find("kill") or stepLower:find("slay") or stepLower:find("uccidi")
-                    local stTitle = FormatQuestTitle(step.title) or (step.questId and type(incompleteQuestIds[step.questId]) == "string" and incompleteQuestIds[step.questId])
-                    return (isKill and "KILL" or "LOOT"), stTitle
+                    return (isKill and "KILL" or "LOOT"), stepTitle
+                elseif not isKill and FP.MatchesQuestLootMob and FP:MatchesQuestLootMob(unit, lowerName, stepLower) then
+                    return "LOOT", stepTitle
                 end
             end
         end

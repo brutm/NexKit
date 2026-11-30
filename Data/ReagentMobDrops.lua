@@ -213,61 +213,132 @@ local ANIMAL_KEYWORDS = {
     ["leone"]       = { "lion", "leone", "panther", "pantera", "tiger", "tigre", "cat", "gatto", "leopard", "cougar" },
     ["tiger"]       = { "tiger", "tigre", "panther", "pantera", "cat" },
     ["tigre"]       = { "tiger", "tigre", "panther", "pantera", "cat" },
-    ["turtle"]      = { "turtle", "tartaruga", "snapjaw" },
-    ["tartaruga"]   = { "turtle", "tartaruga", "snapjaw" },
-    ["murloc"]      = { "murloc" },
-    ["scorpid"]     = { "scorpid", "scorpione" },
-    ["scorpione"]   = { "scorpid", "scorpione" },
-    ["gorilla"]     = { "gorilla" },
+    ["turtle"]      = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
+    ["tartaruga"]   = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
+    ["tortoise"]    = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
+    ["murloc"]      = { "murloc", "torn fin", "bluegill", "greymist", "saltscale", "wrathfin", "vilefin", "rockjaw", "grimscale", "blindlight", "mirefin" },
+    ["scorpid"]     = { "scorpid", "scorpione", "silithid" },
+    ["scorpione"]   = { "scorpid", "scorpione", "silithid" },
+    ["gorilla"]     = { "gorilla", "skymane", "mistvale", "elder mistvale" },
     ["bat"]         = { "bat", "pipistrello" },
     ["pipistrello"] = { "bat", "pipistrello" },
-    ["crab"]        = { "crab", "granchio", "crawler" },
-    ["granchio"]    = { "crab", "granchio", "crawler" },
-    ["stag"]        = { "stag", "cervo", "gazelle", "gazella" },
-    ["cervo"]       = { "stag", "cervo", "gazelle", "gazella" },
-    ["snake"]       = { "snake", "serpente", "adder", "cobra", "viper" },
-    ["serpente"]    = { "snake", "serpente", "adder", "cobra", "viper" },
+    ["crab"]        = { "crab", "granchio", "crawler", "surf crawler", "tide crawler" },
+    ["granchio"]    = { "crab", "granchio", "crawler", "surf crawler", "tide crawler" },
+    ["crawler"]     = { "crawler", "crab", "granchio" },
+    ["stag"]        = { "stag", "cervo", "gazelle", "gazella", "elk", "moonstalker" },
+    ["cervo"]       = { "stag", "cervo", "gazelle", "gazella", "elk" },
+    ["snake"]       = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent" },
+    ["serpente"]    = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent" },
     ["basilisk"]    = { "basilisk", "basilisco", "stonebasilisk" },
     ["basilisco"]   = { "basilisk", "basilisco", "stonebasilisk" },
     ["dragon"]      = { "dragon", "drago", "whelp", "draghetto", "drake", "dragonkin", "wyrmkin" },
     ["drago"]       = { "dragon", "drago", "whelp", "draghetto", "drake", "dragonkin", "wyrmkin" },
     ["whelp"]       = { "whelp", "draghetto", "dragonkin" },
     ["draghetto"]   = { "whelp", "draghetto", "dragonkin" },
-    ["hyena"]       = { "hyena", "iena", "snickerfang" },
-    ["iena"]        = { "hyena", "iena", "snickerfang" },
+    ["hyena"]       = { "hyena", "iena", "snickerfang", "redfang", "blisterpaw" },
+    ["iena"]        = { "hyena", "iena", "snickerfang", "redfang", "blisterpaw" },
     ["shark"]       = { "shark", "squalo" },
     ["squalo"]      = { "shark", "squalo" },
     ["chimaera"]    = { "chimaera", "chimera" },
     ["chimera"]     = { "chimaera", "chimera" },
     ["yeti"]        = { "yeti" },
-    ["ogre"]        = { "ogre" },
+    ["ogre"]        = { "ogre", "crushridge", "mo'grosh", "dunemaul", "gordunni", "splinterfist", "firegut" },
+    ["kodo"]        = { "kodo" },
+    ["zhevra"]      = { "zhevra" },
+    ["coyote"]      = { "coyote", "wolf", "lupo" },
+    ["condor"]      = { "condor", "vulture", "avvoltoio", "buzzard" },
+    ["vulture"]     = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper" },
+    ["avvoltoio"]   = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper" },
+    ["goretusk"]    = { "goretusk" },
+    ["plainstrider"] = { "plainstrider", "strider", "zampalesta" },
+    ["strider"]     = { "strider", "plainstrider", "tallstrider", "zampalesta" },
+    ["ravager"]     = { "ravager", "devastatore" },
+    ["talbuk"]      = { "talbuk" },
+    ["clefthoof"]   = { "clefthoof" },
+    ["cougar"]      = { "cougar", "panther", "pantera", "lion", "leone", "tiger", "tigre", "lynx", "saber" },
+    ["panther"]     = { "panther", "pantera", "cougar", "lion", "leone", "tiger", "tigre", "saber" },
+    ["lynx"]        = { "lynx", "lince", "cougar", "cat", "panther", "tiger" },
     ["feather"]     = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird" },
     ["piuma"]       = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird" },
 }
 
-local STOP_WORDS = {
+local LOOT_DROP_NOUNS = {
     ["meat"] = true, ["carne"] = true,
-    ["pelt"] = true, ["pelle"] = true,
-    ["hide"] = true, ["cuoio"] = true,
-    ["bone"] = true, ["osso"] = true, ["ossa"] = true,
-    ["tooth"] = true, ["dente"] = true, ["denti"] = true,
-    ["scale"] = true, ["scaglia"] = true, ["scaglie"] = true,
-    ["tail"] = true, ["coda"] = true,
-    ["wing"] = true, ["ala"] = true, ["ali"] = true,
-    ["horn"] = true, ["corno"] = true, ["corna"] = true,
+    ["fur"] = true, ["pelliccia"] = true,
+    ["pelt"] = true, ["pelle"] = true, ["pelts"] = true, ["pelli"] = true,
+    ["hide"] = true, ["hides"] = true, ["cuoio"] = true,
+    ["bone"] = true, ["bones"] = true, ["osso"] = true, ["ossa"] = true,
+    ["tooth"] = true, ["teeth"] = true, ["dente"] = true, ["denti"] = true,
+    ["fang"] = true, ["fangs"] = true, ["zanna"] = true, ["zanne"] = true,
+    ["tusk"] = true, ["tusks"] = true,
+    ["scale"] = true, ["scales"] = true, ["scaglia"] = true, ["scaglie"] = true,
+    ["tail"] = true, ["tails"] = true, ["coda"] = true, ["code"] = true,
+    ["wing"] = true, ["wings"] = true, ["ala"] = true, ["ali"] = true,
+    ["horn"] = true, ["horns"] = true, ["corno"] = true, ["corna"] = true,
     ["blood"] = true, ["sangue"] = true,
     ["ichor"] = true, ["icore"] = true,
     ["venom"] = true, ["veleno"] = true,
-    ["sac"] = true, ["sacca"] = true,
-    ["eye"] = true, ["occhio"] = true, ["occhi"] = true,
-    ["ribs"] = true, ["costine"] = true,
-    ["flank"] = true, ["cosciotto"] = true,
+    ["sac"] = true, ["sacs"] = true, ["sacca"] = true, ["sacche"] = true,
+    ["eye"] = true, ["eyes"] = true, ["occhio"] = true, ["occhi"] = true,
+    ["heart"] = true, ["hearts"] = true, ["cuore"] = true, ["cuori"] = true,
+    ["liver"] = true, ["livers"] = true, ["fegato"] = true, ["fegati"] = true,
+    ["snout"] = true, ["snouts"] = true, ["grugno"] = true, ["muso"] = true,
+    ["gizzard"] = true, ["gizzards"] = true, ["ventriglio"] = true,
+    ["rib"] = true, ["ribs"] = true, ["costina"] = true, ["costine"] = true,
+    ["flank"] = true, ["flanks"] = true, ["cosciotto"] = true,
+    ["claw"] = true, ["claws"] = true, ["artiglio"] = true, ["artigli"] = true,
+    ["fin"] = true, ["fins"] = true, ["pinna"] = true, ["pinne"] = true,
+    ["shell"] = true, ["shells"] = true, ["guscio"] = true, ["carapace"] = true,
+    ["stinger"] = true, ["stingers"] = true, ["pungiglione"] = true,
+    ["gland"] = true, ["glands"] = true, ["ghiandola"] = true,
+    ["feather"] = true, ["feathers"] = true, ["piuma"] = true, ["piume"] = true,
+    ["hoof"] = true, ["hooves"] = true, ["zoccolo"] = true, ["zoccoli"] = true,
+    ["beak"] = true, ["beaks"] = true, ["becco"] = true,
+    ["talon"] = true, ["talons"] = true,
+    ["silk"] = true, ["seta"] = true,
+    ["egg"] = true, ["eggs"] = true, ["uovo"] = true, ["uova"] = true,
+    ["brain"] = true, ["brains"] = true, ["cervello"] = true,
+    ["tongue"] = true, ["tongues"] = true, ["lingua"] = true,
+    ["ear"] = true, ["ears"] = true, ["orecchio"] = true, ["orecchie"] = true,
+    ["scalp"] = true, ["scalps"] = true, ["scalpo"] = true,
+    ["skull"] = true, ["skulls"] = true, ["teschio"] = true,
+    ["head"] = true, ["testa"] = true,
+    ["bandana"] = true, ["bandanas"] = true,
+    ["pouch"] = true, ["pouches"] = true, ["sacco"] = true,
+    ["insignia"] = true, ["badge"] = true, ["badges"] = true, ["distintivo"] = true,
+    ["medallion"] = true, ["medaglione"] = true, ["pendant"] = true, ["ciondolo"] = true,
+    ["beads"] = true, ["mojo"] = true, ["essence"] = true, ["essenza"] = true,
+    ["scraps"] = true, ["brandelli"] = true, ["sample"] = true, ["campione"] = true,
+}
+
+local LOOT_NOISE_WORDS = {
     ["light"] = true, ["chiaro"] = true,
     ["dark"] = true, ["scuro"] = true,
     ["large"] = true, ["grande"] = true,
     ["small"] = true, ["piccolo"] = true,
     ["fresh"] = true, ["fresco"] = true,
     ["piece"] = true, ["pezzo"] = true,
+    ["chunk"] = true, ["chunks"] = true,
+    ["crisp"] = true, ["croccante"] = true,
+    ["tough"] = true, ["duro"] = true,
+    ["tender"] = true, ["tenero"] = true,
+    ["succulent"] = true, ["stringy"] = true, ["lean"] = true, ["mystery"] = true,
+    ["raw"] = true, ["crudo"] = true, ["aged"] = true, ["giant"] = true, ["great"] = true,
+    ["red"] = true, ["rosso"] = true, ["rossa"] = true,
+    ["black"] = true, ["nero"] = true, ["nera"] = true,
+    ["white"] = true, ["bianco"] = true, ["bianca"] = true,
+    ["green"] = true, ["verde"] = true,
+    ["blue"] = true, ["blu"] = true,
+    ["golden"] = true, ["dorato"] = true,
+    ["of"] = true, ["the"] = true, ["and"] = true, ["for"] = true, ["from"] = true, ["with"] = true,
+    ["in"] = true, ["to"] = true, ["a"] = true, ["an"] = true, ["on"] = true,
+    ["di"] = true, ["del"] = true, ["della"] = true, ["dei"] = true, ["degli"] = true, ["da"] = true,
+    ["su"] = true, ["per"] = true,
+    ["collected"] = true, ["gather"] = true, ["gathered"] = true, ["obtained"] = true, ["found"] = true, ["dropped"] = true,
+    ["raccolto"] = true, ["raccolti"] = true, ["raccolta"] = true, ["raccolte"] = true,
+    ["ottenuto"] = true, ["ottenuti"] = true, ["ottenuta"] = true, ["ottenute"] = true,
+    ["trovato"] = true, ["trovati"] = true, ["trovata"] = true, ["trovate"] = true,
+    ["slain"] = true, ["killed"] = true, ["ucciso"] = true, ["uccisi"] = true, ["uccisa"] = true, ["uccise"] = true,
 }
 
 local function MobMatchesPattern(mobName, pattern)
@@ -295,6 +366,97 @@ end
 local function IsElementalType(t)
     if not t then return false end
     return t:find("element")
+end
+
+local function IsNonLootCreatureType(t)
+    if not t then return false end
+    return t:find("critter") or t:find("creatura") or t:find("mechanical") or t:find("meccanico") or t:find("totem")
+end
+
+local function SafeLowerCreatureType(unit)
+    if not (unit and UnitCreatureType) then return nil end
+    local okT, ct = pcall(UnitCreatureType, unit)
+    if not okT or type(ct) ~= "string" then return nil end
+    if issecretvalue and issecretvalue(ct) then return nil end
+    return string.lower(ct)
+end
+
+local function SingularLootToken(w)
+    if not w or #w <= 3 then return w end
+    if #w > 4 and w:sub(-3) == "ies" then return w:sub(1, -4) .. "y" end
+    if #w > 4 and w:sub(-2) == "es" then return w:sub(1, -3) end
+    if #w > 3 and w:sub(-1) == "s" and w:sub(-2) ~= "ss" then return w:sub(1, -2) end
+    if #w > 3 and w:sub(-1) == "i" then return w:sub(1, -2) .. "o" end
+    return w
+end
+
+function FP:MatchesQuestLootMob(unit, lowerMobName, cleanObjText)
+    if type(lowerMobName) ~= "string" or lowerMobName == "" or type(cleanObjText) ~= "string" or cleanObjText == "" then
+        return false
+    end
+    if (issecretvalue and (issecretvalue(lowerMobName) or issecretvalue(cleanObjText))) then
+        return false
+    end
+
+    local lowerType = SafeLowerCreatureType(unit)
+    if IsNonLootCreatureType(lowerType) then
+        return false
+    end
+
+    local cleanText = string.lower(cleanObjText)
+    cleanText = cleanText:gsub("^%d+%s*/%s*%d+%s*", "")
+    cleanText = cleanText:gsub("^%d+%s+of%s+%d+%s*", "")
+    cleanText = cleanText:gsub("%s*:%s*%d+%s*/%s*%d+%s*$", "")
+    cleanText = cleanText:gsub("%s*%d+%s*/%s*%d+%s*$", "")
+    cleanText = cleanText:gsub("%s*%(.-%)%s*$", "")
+    cleanText = cleanText:gsub("[%p%c]", " ")
+
+    local hasDropNoun = false
+    local subjectWords = {}
+    for w in cleanText:gmatch("%S+") do
+        if LOOT_DROP_NOUNS[w] then
+            hasDropNoun = true
+        elseif not LOOT_NOISE_WORDS[w] then
+            subjectWords[#subjectWords + 1] = w
+        end
+    end
+
+    -- 1. Creature / animal keyword match (e.g. "Turtle Meat" -> "Snapjaw", "Yeti Fur" -> "Hillsbrad Yeti")
+    for _, w in ipairs(subjectWords) do
+        local pats = ANIMAL_KEYWORDS[w] or ANIMAL_KEYWORDS[SingularLootToken(w)]
+        if pats then
+            -- Never highlight Humanoids/Elementals for beast drops like Turtle Meat or Lion Meat
+            local animalAllowed = (not lowerType) or (not IsHumanoidType(lowerType) and not IsElementalType(lowerType))
+            if animalAllowed then
+                local isTurtleKeyword = (w == "turtle" or w == "tartaruga" or w == "tortoise")
+                local isCrocolisk = isTurtleKeyword and (lowerMobName:find("crocolisk") or lowerMobName:find("coccodrillo"))
+                if not isCrocolisk then
+                    for _, p in ipairs(pats) do
+                        if MobMatchesPattern(lowerMobName, p) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. If the objective has an explicit loot noun (e.g. "Bloodscalp Tusk", "Red Defias Bandana",
+    -- "Great Goretusk Snout", "Winterfall Spirit Beads"), check whether all subject words appear in the mob name
+    if hasDropNoun and #subjectWords >= 1 then
+        local allMatched = true
+        for _, sw in ipairs(subjectWords) do
+            if not (MobMatchesPattern(lowerMobName, sw) or MobMatchesPattern(lowerMobName, SingularLootToken(sw))) then
+                allMatched = false
+                break
+            end
+        end
+        if allMatched then
+            return true
+        end
+    end
+
+    return false
 end
 
 function FP:GetUnitTrackedReagent(unit, lowerMobName)
