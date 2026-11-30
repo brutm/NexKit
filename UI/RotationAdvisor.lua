@@ -53,6 +53,10 @@ local function IsAccessible(v)
     return true
 end
 
+local function IsSafeStr(v)
+    return type(v) == "string" and not IsSecret(v) and v ~= ""
+end
+
 local function SafeCall(fn, ...)
     if type(fn) ~= "function" then return nil end
     local results = { pcall(fn, ...) }
