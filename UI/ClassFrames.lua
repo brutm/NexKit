@@ -3342,6 +3342,7 @@ SafeRegisterEvent(evFrame, "CHARACTER_POINTS_CHANGED")
 SafeRegisterEvent(evFrame, "SPELLS_CHANGED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
+SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SUCCEEDED")
 
 evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
     local okEv, errEv = pcall(function()
@@ -3445,6 +3446,11 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
             end
         elseif event == "INSPECT_READY" then
             HandleInspectReady(arg1)
+        elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
+            local arg3 = ...
+            if FP.RecordCombatSpellCastEvent and InCombatLockdown and InCombatLockdown() then
+                pcall(FP.RecordCombatSpellCastEvent, FP, arg1, arg2, arg3)
+            end
         elseif event == "PLAYER_TALENT_UPDATE" or event == "CHARACTER_POINTS_CHANGED" then
             RefreshAllGridDispelBindings()
             if currentTooltipOwner and currentTooltipUnit and UnitIsUnit(currentTooltipUnit, "player") then
@@ -4093,6 +4099,14 @@ function FP:BuildPartyAuraDebugLines(tag)
     local cpf1 = _G["CompactPartyFrameMember1"]
     if cpf1 then
         lines[#lines + 1] = InspectChildrenAndFields("CPF1_SUB", cpf1)
+        local okK6, kids6 = pcall(function() return { cpf1:GetChildren() } end)
+        if okK6 and type(kids6) == "table" and kids6[6] then
+            lines[#lines + 1] = InspectChildrenAndFields("CPF1_CH6", kids6[6])
+            local okSub6, subKids6 = pcall(function() return { kids6[6]:GetChildren() } end)
+            if okSub6 and type(subKids6) == "table" and subKids6[1] then
+                lines[#lines + 1] = InspectChildrenAndFields("CPF1_CH6_1", subKids6[1])
+            end
+        end
         if cpf1.DispelOverlay then
             lines[#lines + 1] = InspectChildrenAndFields("CPF1_DISP_OV", cpf1.DispelOverlay)
         end
@@ -4103,21 +4117,22 @@ function FP:BuildPartyAuraDebugLines(tag)
 
     local function InspectTblSizeAndSample(tbl)
         if type(tbl) ~= "table" then return tostring(tbl) end
-        local cnt = 0
-        local k1, v1 = nil, nil
+        local keys = {}
+        local v1 = nil
         pcall(function()
             for k, v in pairs(tbl) do
-                cnt = cnt + 1
-                if not k1 then k1, v1 = k, v end
+                keys[#keys + 1] = tostring(k)
+                if not v1 then v1 = v end
             end
         end)
+        table.sort(keys)
         local sub = ""
         if type(v1) == "table" then
             local okI, ic = pcall(function() return v1.icon end)
             local okN, nm = pcall(function() return v1.name end)
             sub = string.format(",1=[ic=%s,nm=%s]", okI and DebugRaw(ic) or "ERR", okN and DebugRaw(nm) or "ERR")
         end
-        return string.format("tbl(n=%d,k1=%s%s)", cnt, DebugRaw(k1), sub)
+        return string.format("tbl(n=%d,keys=[%s]%s)", #keys, table.concat(keys, ",", 1, math.min(#keys, 10)), sub)
     end
 
     if _G["PartyFrame"] then
@@ -4145,6 +4160,18 @@ function FP:BuildPartyAuraDebugLines(tag)
     for _, bfName in ipairs({ "BuffFrame", "DebuffFrame" }) do
         local bf = _G[bfName]
         if bf and type(bf.auraFrames) == "table" then
+            if bf.auraFrames[1] then
+                lines[#lines + 1] = bfName .. "_F1_KEYS=" .. InspectTblSizeAndSample(bf.auraFrames[1])
+                local af1 = bf.auraFrames[1]
+                local okDurTxt, dTxt = pcall(function() return af1.Duration and af1.Duration:GetText() end)
+                local okCntTxt, cTxt = pcall(function() return af1.Count and af1.Count:GetText() end)
+                lines[#lines + 1] = string.format("  %s_F1 durTxt=%s cntTxt=%s hasCooldown=%s hasDebuffBorder=%s",
+                    bfName,
+                    okDurTxt and DebugRaw(dTxt) or "ERR",
+                    okCntTxt and DebugRaw(cTxt) or "ERR",
+                    tostring(af1.Cooldown ~= nil),
+                    tostring(af1.DebuffBorder ~= nil or af1.Border ~= nil))
+            end
             local visList = {}
             for idx, af in ipairs(bf.auraFrames) do
                 local okV, v = pcall(function() return af and af.IsShown and af:IsShown() end)
@@ -4200,6 +4227,12 @@ function FP:DumpPartyAuraDebug(tag, printToChat)
 end
 
 local combatUnitAuraLog = {}
+
+function FP:RecordCombatSpellCastEvent(unit, castGUID, spellID)
+    if #combatUnitAuraLog >= 12 then return end
+    combatUnitAuraLog[#combatUnitAuraLog + 1] = string.format("CAST(%s): sp=%s g=%s",
+        tostring(unit), DebugRaw(spellID), DebugRaw(castGUID))
+end
 
 function FP:RecordCombatUnitAuraEvent(unit, updateInfo)
     if #combatUnitAuraLog >= 8 then return end
