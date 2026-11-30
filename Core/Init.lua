@@ -1765,6 +1765,7 @@ local CHAR_DEFAULTS = {
     manualUndiscoveredPOIs  = {},
     seenDungeonGuides       = {},
     defeatedBosses          = {},
+    customRotations         = {},
 }
 
 local function InitTable(src, defaults)
@@ -1944,6 +1945,10 @@ local function HandleSlashCommand(input)
         elseif sub == "debug" then
             if FP.DumpRotationDebug then
                 FP:DumpRotationDebug()
+            end
+        elseif sub == "edit" or sub == "custom" or sub == "editor" then
+            if FP.ToggleRotationEditor then
+                FP:ToggleRotationEditor()
             end
         elseif sub == "always" or sub == "combat" or sub == "target" then
             if NexusKitDB and NexusKitDB.settings then

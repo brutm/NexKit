@@ -250,6 +250,12 @@ function FP:OpenMinimapLauncherMenu(anchorBtn)
             func = ToggleRotationAdvisorSetting,
         },
         {
+            text = L["MINIMAP_MENU_ROTATION_EDIT"] or "Personalizza Rotazione...",
+            func = function()
+                if FP.ToggleRotationEditor then FP:ToggleRotationEditor() end
+            end,
+        },
+        {
             text = L["MINIMAP_MENU_DISPEL"] or "Avviso Dispel Debuff",
             checked = function() return GetSettings().enableDispelAlert ~= false end,
             keepOpen = true,

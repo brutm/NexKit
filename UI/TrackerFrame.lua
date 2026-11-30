@@ -1843,6 +1843,13 @@ local SETTINGS_CONTROLS = {
             labelKey = "SETTING_ROTATION_MODE", tipKey = "SETTING_ROTATION_MODE_TIP", fallback = "Rotation visibility",
         },
         {
+            kind = "button", key = "openRotationEditor",
+            labelKey = "SETTING_ROTATION_EDITOR", tipKey = "SETTING_ROTATION_EDITOR_TIP", fallback = "Personalizza Rotazione Spell...",
+            onClick = function()
+                if FP.ToggleRotationEditor then FP:ToggleRotationEditor() end
+            end,
+        },
+        {
             kind = "slider", key = "rotationScale", default = 1.0, min = 0.60, max = 1.60, step = 0.05, fmt = "%.2fx",
             labelKey = "SETTING_ROTATION_SCALE", tipKey = "SETTING_ROTATION_SCALE_TIP", fallback = "Spell Rotation scale",
             onChange = function()
@@ -1923,6 +1930,45 @@ local function AttachSettingTooltip(widget, def)
     widget:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
+end
+
+local function CreateSettingButton(parent, def, yOffset)
+    local btn = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    btn:SetPoint("TOPLEFT", 16, yOffset)
+    btn:SetPoint("TOPRIGHT", -16, yOffset)
+    btn:SetHeight(24)
+    btn:SetBackdrop({
+        bgFile   = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Buttons\\WHITE8x8",
+        edgeSize = 1,
+    })
+    btn:SetBackdropColor(0.14, 0.14, 0.18, 0.95)
+    btn:SetBackdropBorderColor(ACCENT.r * 0.65, ACCENT.g * 0.65, ACCENT.b * 0.65, 0.9)
+
+    local lbl = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    lbl:SetPoint("CENTER")
+    btn.label = lbl
+
+    btn:SetScript("OnEnter", function(self)
+        self:SetBackdropColor(0.22, 0.22, 0.28, 1.0)
+        self:SetBackdropBorderColor(ACCENT.r, ACCENT.g, ACCENT.b, 1.0)
+        local L = FP.L or {}
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(L[def.labelKey] or def.fallback, ACCENT.r, ACCENT.g, ACCENT.b)
+        if def.tipKey and L[def.tipKey] and L[def.tipKey] ~= "" then
+            GameTooltip:AddLine(L[def.tipKey], 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function(self)
+        self:SetBackdropColor(0.14, 0.14, 0.18, 0.95)
+        self:SetBackdropBorderColor(ACCENT.r * 0.65, ACCENT.g * 0.65, ACCENT.b * 0.65, 0.9)
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    btn:SetScript("OnClick", function()
+        if def.onClick then def.onClick() end
+    end)
+    return btn
 end
 
 local function CreateSettingCheckbox(parent, def, yOffset)
@@ -2186,6 +2232,11 @@ local function PopulateTabControls(panel, tabId, widgetStore)
             local widget = CreateDropdownRow(panel, def, y)
             widgetStore[#widgetStore + 1] = { def = def, widget = widget }
             y = y - 32
+        elseif def.kind == "button" then
+            y = y - 4
+            local widget = CreateSettingButton(panel, def, y)
+            widgetStore[#widgetStore + 1] = { def = def, widget = widget }
+            y = y - 30
         end
     end
     return math.abs(y) + 12
@@ -2569,6 +2620,8 @@ function FP:RefreshSettingsUI()
             if w.dropdown.arrow then
                 w.dropdown.arrow:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
             end
+        elseif def.kind == "button" then
+            w.label:SetText(L[def.labelKey] or def.fallback)
         end
     end
     isRefreshingSettings = false

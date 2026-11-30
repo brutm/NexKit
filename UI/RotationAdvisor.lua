@@ -253,6 +253,10 @@ local CAST_SELF_BUFF_DURATIONS = {
     ["scudo sacro"]       = { key = "holy shield", dur = 10.0 },
     ["shield block"]      = { key = "shield block", dur = 6.0 },
     ["blocco con lo scudo"] = { key = "shield block", dur = 6.0 },
+    ["ice barrier"]       = { key = "ice barrier", dur = 60.0 },
+    ["barriera di ghiaccio"] = { key = "ice barrier", dur = 60.0 },
+    ["lightning shield"]  = { key = "lightning shield", dur = 600.0 },
+    ["scudo di fulmini"]  = { key = "lightning shield", dur = 600.0 },
 }
 
 local CAST_TARGET_DEBUFF_DURATIONS = {
@@ -307,6 +311,19 @@ local CAST_TARGET_DEBUFF_DURATIONS = {
     ["judgement of the crusader"] = { key = "crusader", dur = 20.0 },
     ["judgment of the crusader"]  = { key = "crusader", dur = 20.0 },
     ["giudizio del crociato"]     = { key = "crusader", dur = 20.0 },
+    ["sunder armor"]              = { key = "sunder armor", dur = 30.0 },
+    ["fendi armatura"]            = { key = "sunder armor", dur = 30.0 },
+    ["demoralizing shout"]        = { key = "demo shout", dur = 30.0 },
+    ["urlo demoralizzante"]       = { key = "demo shout", dur = 30.0 },
+    ["demoralizing roar"]         = { key = "demo roar", dur = 30.0 },
+    ["ruggito demoralizzante"]    = { key = "demo roar", dur = 30.0 },
+    ["siphon life"]               = { key = "siphon life", dur = 30.0 },
+    ["aspirazione vitale"]        = { key = "siphon life", dur = 30.0 },
+    ["risucchio vitale"]          = { key = "siphon life", dur = 30.0 },
+    ["holy fire"]                 = { key = "holy fire", dur = 10.0 },
+    ["fuoco sacro"]               = { key = "holy fire", dur = 10.0 },
+    ["winter's chill"]            = { key = "winter's chill", dur = 15.0 },
+    ["freddo invernale"]          = { key = "winter's chill", dur = 15.0 },
 }
 
 local function ResolveTrackKey(spellNames, map)
@@ -426,7 +443,7 @@ local function UnitHasAuraNamed(unit, spellNames, ownOnly, minRemaining, minStac
     return false
 end
 
-local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
+local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining, minStacks)
     if not unit or not SafeBoolean(UnitExists(unit), false) or not spellNames then return false end
     if type(spellNames) == "string" then spellNames = { spellNames } end
 
@@ -437,7 +454,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
     local tgtGuid = IsSafeStr(rawGuid) and rawGuid or "target"
 
     for i = 1, 40 do
-        local name, spellId, expTime, caster = nil, nil, nil, nil
+        local name, spellId, expTime, caster, stacks = nil, nil, nil, nil, nil
         local rowPresent = false
         if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
             local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL")
@@ -457,6 +474,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
                         caster = "player"
                     end
                     if IsAccessible(a.spellId) then spellId = a.spellId end
+                    if IsAccessible(a.applications) then stacks = a.applications end
                 end)
                 if not okF then
                     hadErr = true
@@ -464,7 +482,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
                 end
             end
         elseif UnitDebuff then
-            local ok, dName, _, _, _, _, dExp, dCaster, _, _, dSid = pcall(UnitDebuff, unit, i)
+            local ok, dName, _, dCount, _, _, dExp, dCaster, _, _, dSid = pcall(UnitDebuff, unit, i)
             if not ok then
                 hadErr = true
                 break
@@ -473,6 +491,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
             rowPresent = true
             totalSlots = totalSlots + 1
             if IsAccessible(dName) then name = dName end
+            if IsAccessible(dCount) then stacks = dCount end
             if IsAccessible(dExp) then expTime = dExp end
             if IsAccessible(dCaster) then caster = dCaster end
             if IsAccessible(dSid) then spellId = dSid end
@@ -480,7 +499,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
 
         if name or spellId then
             readableSlots = readableSlots + 1
-            if MatchesAuraTarget(name, spellId, expTime, caster, spellNames, ownOnly, minRemaining) then
+            if MatchesAuraTarget(name, spellId, expTime, caster, spellNames, ownOnly, minRemaining, stacks, minStacks) then
                 if unit == "target" then
                     local tKey = ResolveTrackKey(spellNames, CAST_TARGET_DEBUFF_DURATIONS)
                     if tKey and type(expTime) == "number" and expTime > 0 then
@@ -494,7 +513,7 @@ local function UnitHasDebuffNamed(unit, spellNames, ownOnly, minRemaining)
         end
     end
 
-    if unit == "target" then
+    if unit == "target" and not minStacks then
         local globalSecret = (C_Secrets and C_Secrets.ShouldAurasBeSecret and SafeCall(C_Secrets.ShouldAurasBeSecret)) == true
         if globalSecret or hadErr or (totalSlots > 0 and readableSlots < totalSlots) then
             local tKey = ResolveTrackKey(spellNames, CAST_TARGET_DEBUFF_DURATIONS)
@@ -1039,6 +1058,289 @@ local function SyncPaladinSealPassive()
     IsPaladinSealActive(cachedPaladinSeals)
 end
 
+local PALADIN_JOTC_DEBUFFS = {
+    "Judgement of the Crusader", "Judgment of the Crusader", "Giudizio del Crociato",
+    21183, 20188, 20300, 20301, 20302, 20303, 27159,
+}
+
+local ECHO_AURA_SPELLS = {
+    "Echo of Command", "Echo of Righteousness", "Echo of Fury", "Echo of Justice",
+    1311703, 1311704, 1311701, 1311705,
+}
+
+local ROTATION_CONDITIONS = {
+    { id = "always",                label = "Sempre (su ricarica)",            desc = "Consiglia la spell appena e pronta." },
+    { id = "usable_proc",           label = "Solo su Proc / Attivabile",       desc = "Mostra solo quando la spell e usabile/proccata (Overpower, Revenge, Victory Rush, Riposte, Mongoose Bite)." },
+    { id = "target_debuff_missing", label = "Se Debuff assente (Target)",      desc = "Consiglia solo se il bersaglio non ha questo DoT o debuff attivo." },
+    { id = "self_buff_missing",     label = "Se Buff assente (Su di me)",      desc = "Consiglia solo se non hai questo buff attivo su di te." },
+    { id = "opener_crusader",       label = "Opener Crociato (>=35% HP)",      desc = "Paladino: attiva Crociato se il target ha >=35% HP, non ha Giudizio del Crociato e Giudizio e pronto." },
+    { id = "crusader_judge",        label = "Solo con Crociato attivo",        desc = "Paladino: scarica Giudizio subito finche Sigillo del Crociato e attivo e il debuff manca." },
+    { id = "no_seal",               label = "Se nessun Sigillo attivo",        desc = "Paladino: attiva questo Sigillo quando non hai alcun Sigillo attivo." },
+    { id = "unsealed_3_stacks",     label = "Twist a 3 Echo (Unsealed Wrath)", desc = "Paladino Retri: cambia Sigillo a 3 stack Echo per scaricare Unsealed Wrath." },
+    { id = "target_hp_lt_20",       label = "Execute (Target <= 20% HP)",      desc = "Mostra solo quando il nemico ha <= 20% HP." },
+    { id = "target_hp_lt_35",       label = "Target <= 35% HP",                desc = "Mostra solo quando il nemico ha <= 35% HP." },
+    { id = "target_hp_gt_35",       label = "Target >= 35% HP",                desc = "Mostra solo su nemici con >= 35% HP." },
+    { id = "self_hp_lt_65",         label = "Difesa / Cura (Mia HP < 65%)",    desc = "Mostra solo quando la tua salute scende sotto il 65%." },
+    { id = "cp_gte_4",              label = "Finisher (>= 4 Punti Combo)",     desc = "Mostra con almeno 4 Punti Combo (o >=2 se target <=20% HP)." },
+    { id = "cp_gte_1",              label = "Almeno 1 Punto Combo",            desc = "Mostra con almeno 1 Punto Combo (Slice and Dice, Savage Roar)." },
+    { id = "power_gt_50",           label = "Scarica Risorsa (>= 50)",         desc = "Mostra solo con almeno 50 Rabbia/Energia." },
+    { id = "mana_gt_25",            label = "Solo se Mana >= 25%",             desc = "Consiglia solo se il mana e almeno al 25%." },
+    { id = "demon_undead",          label = "Solo vs Non Morti / Demoni",      desc = "Mostra solo contro bersagli Non Morti o Demoni (Exorcism)." },
+    { id = "in_combat",             label = "Solo in Combattimento",           desc = "Consiglia appena sei in combat (anche senza target)." },
+}
+
+local function HasTalentForCtx(ctx, ...)
+    if FP.HasPlayerTalent then
+        return FP:HasPlayerTalent(...) ~= false
+    end
+    local t = ctx and ctx.talents
+    if type(t) ~= "table" then return false end
+    for i = 1, select("#", ...) do
+        local name = select(i, ...)
+        if type(name) == "string" and name ~= "" then
+            local low = string.lower(name)
+            if t[low] and t[low] > 0 then return true end
+            for k, r in pairs(t) do
+                if r > 0 and k:find(low, 1, true) then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function DetectSpecProfile(ctx)
+    local cls = ctx.classTag
+    local p = { classTag = cls, sub = "DEFAULT", label = cls or "Class" }
+    if cls == "PALADIN" then
+        local protPts = (ctx.tabs and ctx.tabs[2]) or 0
+        local retPts  = (ctx.tabs and ctx.tabs[3]) or 0
+        local hasProtTalent = HasTalentForCtx(ctx, "holy shield", "ardent defender", "improved righteous fury", "shieldsworn", "iron creed", "avenger's shield", "avengers shield", "hammer of the righteous", "shield of righteousness", "blessing of sanctuary")
+        local isRetLean = (ctx.tabIdx == 3) or (retPts > protPts and ctx.role ~= "TANK" and not hasProtTalent)
+        local isProt = (ctx.role == "TANK") or (ctx.tabIdx == 2) or hasProtTalent or (ctx.isShieldEquipped == true and not isRetLean)
+        local isRet  = (not isProt) and ((ctx.tabIdx == 3) or isRetLean or HasTalentForCtx(ctx, "seal of command", "unsealed wrath", "sacred arbiter", "crusader strike", "divine storm", "vengeance", "conviction"))
+        local isHoly = (not isProt) and (not isRet) and ((ctx.tabIdx == 1) or HasTalentForCtx(ctx, "holy shock", "light's vigil", "oath of light", "illumination", "divine favor"))
+        p.isProt, p.isRet, p.isHoly = isProt, isRet, isHoly
+        p.sub = isProt and "PROT" or (isRet and "RET" or (isHoly and "HOLY" or "RET"))
+    elseif cls == "WARRIOR" then
+        local protPts = (ctx.tabs and ctx.tabs[3]) or 0
+        local armsPts = (ctx.tabs and ctx.tabs[1]) or 0
+        local isProt = (ctx.role == "TANK") or (ctx.tabIdx == 3) or HasTalentForCtx(ctx, "shield slam", "vanguard", "bastion", "devastate", "shockwave", "vigilance") or (ctx.isShieldEquipped and protPts >= armsPts)
+        local isFury = (not isProt) and ((ctx.tabIdx == 2) or HasTalentForCtx(ctx, "bloodthirst", "bloodsurge", "titan's grip", "death wish"))
+        p.isProt, p.isFury, p.isArms = isProt, isFury, (not isProt and not isFury)
+        p.hasSlamTalent = HasTalentForCtx(ctx, "improved slam", "bloodsurge")
+        p.sub = isProt and "PROT" or (isFury and "FURY" or "ARMS")
+    elseif cls == "MAGE" then
+        local isArcane = ((ctx.tabIdx == 1) or HasTalentForCtx(ctx, "arcane blast", "arcane wrath", "arcane power", "missile barrage"))
+        local isFire   = (not isArcane) and ((ctx.tabIdx == 2) or HasTalentForCtx(ctx, "pyroblast", "hot streak", "heating up", "living bomb", "ignite", "combustion", "improved scorch"))
+        p.isArcane, p.isFire, p.isFrost = isArcane, isFire, (not isArcane and not isFire)
+        p.sub = isArcane and "ARCANE" or (isFire and "FIRE" or "FROST")
+    elseif cls == "ROGUE" then
+        local isAssassination = (ctx.tabIdx == 1) or HasTalentForCtx(ctx, "mutilate", "venom", "cut to the chase")
+        local isSubtlety      = (not isAssassination) and ((ctx.tabIdx == 3) or HasTalentForCtx(ctx, "death mark", "hemorrhage", "boot knife", "premeditation"))
+        p.isAssassination, p.isSubtlety, p.isCombat = isAssassination, isSubtlety, (not isAssassination and not isSubtlety)
+        p.sub = isAssassination and "ASSASSINATION" or (isSubtlety and "SUBTLETY" or "COMBAT")
+    elseif cls == "WARLOCK" then
+        local isDestro = (ctx.tabIdx == 3) or HasTalentForCtx(ctx, "conflagrate", "chaos bolt", "shadowburn", "ruin", "backlash")
+        local isDemo   = (not isDestro) and ((ctx.tabIdx == 2) or HasTalentForCtx(ctx, "soul link", "felguard", "demonic sacrifice"))
+        p.isDestro, p.isDemo, p.isAff = isDestro, isDemo, (not isDestro and not isDemo)
+        p.sub = isDestro and "DESTRO" or (isDemo and "DEMO" or "AFF")
+    elseif cls == "PRIEST" then
+        local isShadow = (ctx.tabIdx == 3) or HasTalentForCtx(ctx, "shadowform", "mind flay", "vampiric touch", "devouring contagion") or UnitHasAuraNamed("player", { "Shadowform", "Forma d'Ombra" })
+        local isDisc   = (not isShadow) and ((ctx.tabIdx == 1) or HasTalentForCtx(ctx, "penance", "power infusion", "inner focus"))
+        p.isShadow, p.isDisc, p.isHoly = isShadow, isDisc, (not isShadow and not isDisc)
+        p.sub = isShadow and "SHADOW" or (isDisc and "DISC" or "HOLY")
+    elseif cls == "HUNTER" then
+        local isSurvival = (ctx.tabIdx == 3) or HasTalentForCtx(ctx, "lacerate", "lacerating strikes", "expose prey", "strider kick", "wyvern sting", "savage strikes")
+        local isMM       = (not isSurvival) and ((ctx.tabIdx == 2) or HasTalentForCtx(ctx, "sniper shot", "lone wolf", "trueshot aura", "chimera shot"))
+        p.isSurvival, p.isMM, p.isBM = isSurvival, isMM, (not isSurvival and not isMM)
+        p.sub = isSurvival and "SURVIVAL" or (isMM and "MM" or "BM")
+    elseif cls == "DRUID" then
+        local isFeral   = (ctx.tabIdx == 2) or HasTalentForCtx(ctx, "primal bite", "feral charge", "shifting power", "leader of the pack", "mangle")
+        local isBalance = (not isFeral) and ((ctx.tabIdx == 1) or HasTalentForCtx(ctx, "moonkin form", "eclipse", "insect swarm", "starfall"))
+        p.isFeral, p.isBalance, p.isResto = isFeral, isBalance, (not isFeral and not isBalance)
+        p.sub = isFeral and "FERAL" or (isBalance and "BALANCE" or "RESTO")
+    elseif cls == "SHAMAN" then
+        local isEnh = (ctx.tabIdx == 2) or ((ctx.tabs and (ctx.tabs[2] or 0) >= 11)) or HasTalentForCtx(ctx, "flurry", "thundering strikes", "stormstrike", "maelstrom weapon", "dual wield")
+        p.isEnhancement, p.isEle = isEnh, (not isEnh)
+        p.sub = isEnh and "ENH" or "ELE"
+    end
+    return p
+end
+
+local function GetCustomRotationsDB()
+    if type(NexKitCharDB) ~= "table" then NexKitCharDB = {} end
+    if type(NexKitCharDB.customRotations) ~= "table" then
+        NexKitCharDB.customRotations = {}
+    end
+    return NexKitCharDB.customRotations
+end
+
+local function GetSpecProfileKey(ctx)
+    ctx = ctx or GetPlayerCombatContext()
+    return (ctx.classTag or "UNKNOWN") .. "_" .. tostring(ctx.tabIdx or 1)
+end
+
+local function GetSpecDisplayName(ctx)
+    ctx = ctx or GetPlayerCombatContext()
+    local specProfile = DetectSpecProfile(ctx)
+    local tabName = nil
+    if FP.ReadTalentTabCompat then
+        tabName = FP.ReadTalentTabCompat(ctx.tabIdx or 1)
+    elseif GetTalentTabInfo then
+        tabName = SafeCall(GetTalentTabInfo, ctx.tabIdx or 1)
+    end
+    local pts = ctx.ptsStr and (" (" .. ctx.ptsStr .. ")") or ""
+    if IsAccessible(tabName) and tabName ~= "" then
+        return tostring(ctx.classTag) .. " - " .. tostring(tabName) .. pts
+    end
+    return tostring(ctx.classTag) .. " - " .. tostring(specProfile.sub) .. pts
+end
+
+local function ResolveStepSpellID(step)
+    if type(step) ~= "table" then return nil end
+    if not spellbookLoaded then RebuildSpellbookCache() end
+    local sName = step.spellName
+    if type(sName) == "string" and sName ~= "" then
+        local low = string.lower(sName)
+        local found = spellbookByName[low]
+        if type(found) == "number" then
+            return found
+        end
+        if found == true and step.spellID then
+            return step.spellID
+        end
+        local subFound = FindBestSpellInRanks({}, { sName })
+        if subFound then return subFound end
+    end
+    if type(step.spellID) == "number" then
+        if IsSpellKnownCompat(step.spellID) then
+            return step.spellID
+        end
+        local idName = GetSpellNameCompat(step.spellID)
+        if idName and idName ~= "" then
+            local found = spellbookByName[string.lower(idName)]
+            if type(found) == "number" then return found end
+        end
+    end
+    return nil
+end
+
+local function GetKnownActiveSpells()
+    if not spellbookLoaded then RebuildSpellbookCache() end
+    local out, seen = {}, {}
+    for _, sid in pairs(spellbookByName) do
+        if type(sid) == "number" and not seen[sid] and not (FP.IsSpellPassive and FP.IsSpellPassive(sid)) then
+            seen[sid] = true
+            local name = GetSpellNameCompat(sid)
+            if name and name ~= "" then
+                out[#out + 1] = {
+                    spellID = sid,
+                    name    = name,
+                    icon    = GetSpellTextureCompat(sid) or "Interface\\Icons\\INV_Misc_QuestionMark",
+                }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.name < b.name end)
+    return out
+end
+
+local function EvaluateCustomRotation(profile, ctx, canAttack, AddCandidate)
+    local isPaladin = (ctx.classTag == "PALADIN")
+    local activeSeal, isCrusaderSeal, hasJotC, jRem, hasEcho3, addedSealThisPass = false, false, false, 99, false, false
+    if isPaladin then
+        local _, _, _, _, _, _, judgement = ResolvePaladinSealSpells()
+        activeSeal, isCrusaderSeal = IsPaladinSealActive(cachedPaladinSeals)
+        hasJotC = canAttack and UnitHasDebuffNamed("target", PALADIN_JOTC_DEBUFFS)
+        if judgement then
+            local rawJRem, _, jReady = GetSpellCooldownCompat(judgement)
+            jRem = (type(rawJRem) == "number" and rawJRem > 0) and rawJRem or ((jReady == false) and 8.0 or 0)
+        end
+        hasEcho3 = canAttack and UnitHasAuraNamed("player", ECHO_AURA_SPELLS, false, nil, 3)
+    end
+
+    local cType = canAttack and UnitCreatureType and SafeCall(UnitCreatureType, "target") or nil
+    local isDemonOrUndead = IsAccessible(cType) and (cType == "Undead" or cType == "Non Morto" or cType == "Demon" or cType == "Demone")
+
+    for _, step in ipairs(profile.steps or {}) do
+        if step.enabled ~= false then
+            local sid = ResolveStepSpellID(step)
+            if sid then
+                local cond = step.condition or "always"
+                local sName = step.spellName or GetSpellNameCompat(sid) or "Spell"
+                local pass, opts, badge = false, {}, step.badge or "CUSTOM"
+
+                if cond == "always" then
+                    pass = canAttack
+                elseif cond == "usable_proc" then
+                    pass = canAttack
+                    opts.requireUsable = true
+                elseif cond == "target_debuff_missing" then
+                    pass = canAttack and not UnitHasDebuffNamed("target", { sName, sid }, true, 1.5)
+                elseif cond == "self_buff_missing" then
+                    pass = (ctx.inCombat or canAttack) and not UnitHasAuraNamed("player", { sName, sid }, false, 1.5)
+                    opts.noRangeCheck = true
+                elseif cond == "opener_crusader" then
+                    if not addedSealThisPass and not activeSeal and canAttack and not hasJotC and ctx.targetHp >= 35 and jRem <= 2.5 then
+                        pass = true
+                        opts.noRangeCheck = true
+                        badge = "CROCIATO"
+                        addedSealThisPass = true
+                    end
+                elseif cond == "crusader_judge" then
+                    if canAttack and activeSeal and isCrusaderSeal and not hasJotC then
+                        pass = true
+                        badge = "GIUDIZIO"
+                    end
+                elseif cond == "no_seal" then
+                    if not addedSealThisPass and ((not activeSeal) or (isCrusaderSeal and canAttack and (hasJotC or jRem > 2.5) and not IsCrusaderSeal(sName, sid))) then
+                        pass = true
+                        opts.noRangeCheck = true
+                        badge = "SIGILLO"
+                        addedSealThisPass = true
+                    end
+                elseif cond == "unsealed_3_stacks" then
+                    if not addedSealThisPass and canAttack and activeSeal and not isCrusaderSeal and hasEcho3 then
+                        pass = true
+                        opts.noRangeCheck = true
+                        badge = "UNSEAL"
+                        addedSealThisPass = true
+                    end
+                elseif cond == "target_hp_lt_20" then
+                    pass = canAttack and (ctx.targetHp <= 20)
+                elseif cond == "target_hp_lt_35" then
+                    pass = canAttack and (ctx.targetHp <= 35)
+                elseif cond == "target_hp_gt_35" then
+                    pass = canAttack and (ctx.targetHp >= 35)
+                elseif cond == "self_hp_lt_65" then
+                    pass = (ctx.inCombat or canAttack) and (ctx.selfHpPct < 0.65)
+                    opts.noRangeCheck = true
+                elseif cond == "cp_gte_4" then
+                    pass = canAttack and (ctx.comboPoints >= 4 or (ctx.targetHp <= 20 and ctx.comboPoints >= 2))
+                elseif cond == "cp_gte_1" then
+                    pass = canAttack and (ctx.comboPoints >= 1) and not UnitHasAuraNamed("player", { sName, sid }, false, 1.5)
+                    opts.noRangeCheck = true
+                elseif cond == "power_gt_50" then
+                    pass = canAttack and (ctx.power >= 50)
+                elseif cond == "mana_gt_25" then
+                    pass = canAttack and (ctx.powerPct >= 0.25)
+                elseif cond == "demon_undead" then
+                    pass = canAttack and isDemonOrUndead
+                elseif cond == "in_combat" then
+                    pass = ctx.inCombat or canAttack
+                    opts.noRangeCheck = true
+                end
+
+                if pass then
+                    AddCandidate(sid, badge, step.desc or sName, opts)
+                end
+            end
+        end
+    end
+end
+
+local BuildDefaultPresetSteps -- forward declaration
+
 local function BuildRotation(ctx)
     local list = {}
     local cls = ctx.classTag
@@ -1093,38 +1395,26 @@ local function BuildRotation(ctx)
 
     local canAttack = ctx.hasTarget and ctx.targetHostile and not ctx.targetDead
     local function HasTalent(...)
-        if FP.HasPlayerTalent then
-            return FP:HasPlayerTalent(...) ~= false
-        end
-        local t = ctx.talents
-        if type(t) ~= "table" then return false end
-        for i = 1, select("#", ...) do
-            local name = select(i, ...)
-            if type(name) == "string" and name ~= "" then
-                local low = string.lower(name)
-                if t[low] and t[low] > 0 then return true end
-                for k, r in pairs(t) do
-                    if r > 0 and k:find(low, 1, true) then return true end
-                end
-            end
-        end
-        return false
+        return HasTalentForCtx(ctx, ...)
+    end
+
+    local customDB = GetCustomRotationsDB()
+    local profileKey = GetSpecProfileKey(ctx)
+    local customProfile = customDB[profileKey]
+    if customProfile and customProfile.enabled == true and type(customProfile.steps) == "table" and #customProfile.steps > 0 then
+        EvaluateCustomRotation(customProfile, ctx, canAttack, AddCandidate)
+        -- Sort candidates using identical scoring below
+        cls = "__CUSTOM_DONE__"
     end
 
     ---------------------------------------------------------------------------
-    -- 1. PALADIN ROTATION (Protection, Retribution, Retri/Prot Hybrid, Holy)
+    -- 1. PALADIN ROTATION (WoW Forever 1.60.1 + Classic/TBC/WotLK)
     ---------------------------------------------------------------------------
     if cls == "PALADIN" then
-        local protPts = (ctx.tabs and ctx.tabs[2]) or 0
-        local retPts  = (ctx.tabs and ctx.tabs[3]) or 0
-        local hasProtTalent = HasTalent("holy shield", "ardent defender", "improved righteous fury", "avenger's shield", "avengers shield", "hammer of the righteous", "shield of righteousness", "blessing of sanctuary")
-        local isRetLean = (ctx.tabIdx == 3) or (retPts > protPts and ctx.role ~= "TANK" and not hasProtTalent)
-        local isProt = (ctx.role == "TANK") or (ctx.tabIdx == 2) or hasProtTalent or (ctx.isShieldEquipped == true and not isRetLean)
-        local isRet  = (not isProt) and ((ctx.tabIdx == 3) or isRetLean or HasTalent("seal of command", "crusader strike", "divine storm", "vengeance", "conviction"))
-        local isHoly = (not isProt) and (not isRet) and ((ctx.tabIdx == 1) or HasTalent("holy shock", "illumination", "divine favor"))
+        local sp = DetectSpecProfile(ctx)
+        local isProt, isRet, isHoly = sp.isProt, sp.isRet, sp.isHoly
 
         local sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, judgement = ResolvePaladinSealSpells()
-
         local activeSeal, isCrusaderSeal = IsPaladinSealActive(cachedPaladinSeals)
 
         local holyStrike       = FindBestSpellInRanks({ 680, 10332 }, { "Holy Strike", "Colpo Sacro", "Assalto Sacro" })
@@ -1144,7 +1434,6 @@ local function BuildRotation(ctx)
             crusaderStrike, divineStorm, judgement, consecrate, hammerOfWrath, exorcism, hammerOfJustice,
         }
 
-        -- Seal preference: Group Tank -> Seal of Fury / Righteousness; Retri/Prot hybrid or fast weapon -> Seal of Righteousness; Slow 2H Ret -> Command; Holy low mana -> Wisdom
         local preferredSeal = nil
         if isHoly then
             preferredSeal = (ctx.powerPct < 0.65 and sealWisdom) or sealRighteous or sealWisdom
@@ -1160,17 +1449,13 @@ local function BuildRotation(ctx)
             preferredSeal = sealRighteous or sealCommand or sealCrusader or sealFury
         end
 
-        local hasJotC = canAttack and UnitHasDebuffNamed("target", {
-            "Judgement of the Crusader", "Judgment of the Crusader", "Giudizio del Crociato",
-            21183, 20188, 20300, 20301, 20302, 20303, 27159,
-        })
+        local hasJotC = canAttack and UnitHasDebuffNamed("target", PALADIN_JOTC_DEBUFFS)
         local jRem = 99
         if judgement then
             local rawJRem, _, jReady = GetSpellCooldownCompat(judgement)
             jRem = (type(rawJRem) == "number" and rawJRem > 0) and rawJRem or ((jReady == false) and 8.0 or 0)
         end
 
-        -- Classic/TBC DPS & Solo opener: judge Seal of the Crusader first (+Holy damage taken) before main Seal
         local wantCrusaderOpener = (sealCrusader ~= nil) and (judgement ~= nil) and canAttack
             and (not hasJotC) and (ctx.targetHp >= 35)
             and (ctx.role ~= "TANK" or not isProt)
@@ -1185,6 +1470,15 @@ local function BuildRotation(ctx)
             end
         elseif isCrusaderSeal and canAttack and (hasJotC or jRem > 2.5) and preferredSeal and not IsCrusaderSeal(GetSpellNameCompat(preferredSeal), preferredSeal) then
             AddCandidate(preferredSeal, "SIGILLO", "Sostituisci Crociato con il Sigillo principale", { noRangeCheck = true })
+        elseif not isCrusaderSeal and canAttack and isRet and (HasTalent("unsealed wrath") or UnitHasAuraNamed("player", ECHO_AURA_SPELLS)) then
+            -- WoW Forever Unsealed Wrath: at 3 Echo stacks, swap to a different Seal to unleash all stored Echoes
+            if UnitHasAuraNamed("player", ECHO_AURA_SPELLS, false, nil, 3) then
+                local onCmd = UnitHasAuraNamed("player", { "Echo of Command", 1311703 }, false, nil, 1)
+                local twistSeal = onCmd and (sealRighteous or sealFury) or (sealCommand or sealFury or sealRighteous)
+                if twistSeal and twistSeal ~= activeSeal then
+                    AddCandidate(twistSeal, "UNSEAL", "Unsealed Wrath (3 Echo!): cambia Sigillo per esplodere!", { noRangeCheck = true })
+                end
+            end
         end
 
         local judgementAdded = false
@@ -1219,7 +1513,7 @@ local function BuildRotation(ctx)
             end
             AddJudgement("Judgement: Scarica il sigillo sul bersaglio")
             if holyStrike and canAttack then
-                AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro principale")
+                AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro principale (Shieldsworn / Iron Creed)")
             end
             if crusaderStrike and canAttack then
                 AddCandidate(crusaderStrike, "STRIKE", "Crusader Strike: Colpo fisico/sacro")
@@ -1243,13 +1537,14 @@ local function BuildRotation(ctx)
             if activeSeal and isCrusaderSeal and not hasJotC then
                 AddJudgement("Giudizio del Crociato: applica +danno sacro prima degli attacchi")
             end
+            -- WoW Forever: Judgement does NOT consume Seals & deals strong burst; Holy Strike refreshes Judgement debuffs (Sacred Arbiter)
+            AddJudgement("Judgement sul bersaglio")
+            if holyStrike and canAttack then
+                AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro & rinnova Giudizi")
+            end
             if crusaderStrike and canAttack then
                 AddCandidate(crusaderStrike, "STRIKE", "Crusader Strike su ricarica")
             end
-            if holyStrike and canAttack then
-                AddCandidate(holyStrike, "STRIKE", "Holy Strike: Colpo sacro principale")
-            end
-            AddJudgement("Judgement sul bersaglio")
             if divineStorm and canAttack then
                 AddCandidate(divineStorm, "AOE", "Divine Storm: Danno sacro ad area")
             end
@@ -1275,33 +1570,34 @@ local function BuildRotation(ctx)
         end
 
     ---------------------------------------------------------------------------
-    -- 2. WARRIOR ROTATION (Arms, Fury, Protection)
+    -- 2. WARRIOR ROTATION (WoW Forever: Arms + Bloodthrill/Slam, Fury, Prot Sunderx5)
     ---------------------------------------------------------------------------
     elseif cls == "WARRIOR" then
-        local protPts = (ctx.tabs and ctx.tabs[3]) or 0
-        local armsPts = (ctx.tabs and ctx.tabs[1]) or 0
-        local isProt = (ctx.role == "TANK") or (ctx.tabIdx == 3) or HasTalent("shield slam", "devastate", "shockwave", "vigilance") or (ctx.isShieldEquipped and protPts >= armsPts)
-        local isFury = (not isProt) and ((ctx.tabIdx == 2) or HasTalent("bloodthirst", "bloodsurge", "titan's grip", "death wish"))
-        local hasSlamTalent = HasTalent("improved slam", "bloodsurge")
+        local sp = DetectSpecProfile(ctx)
+        local isProt, isFury, hasSlamTalent = sp.isProt, sp.isFury, sp.hasSlamTalent
 
-        local battleShout  = FindBestSpellInRanks({ 6673, 5242, 6192, 11549, 11550, 11551, 25289, 2048, 47436 }, { "Battle Shout", "Urlo di Battaglia" })
-        local execute      = FindBestSpellInRanks({ 5308, 20658, 20660, 20661, 20662, 25236, 47471 }, { "Execute", "Esecuzione" })
-        local shieldSlam   = FindBestSpellInRanks({ 23922, 23923, 23924, 23925, 25258, 47488 }, { "Shield Slam", "Colpo di Scudo" })
-        local revenge      = FindBestSpellInRanks({ 6572, 6574, 7379, 11600, 11601, 25288, 57823 }, { "Revenge", "Rivincita" })
-        local devastate    = FindBestSpellInRanks({ 20243, 30016, 30022, 47498 }, { "Devastate", "Devastazione" })
-        local shockwave    = FindBestSpellInRanks({ 46968 }, { "Shockwave", "Onda d'Urto" })
-        local thunderClap  = FindBestSpellInRanks({ 6343, 8198, 8204, 8205, 11580, 11581, 25264, 47502 }, { "Thunder Clap", "Tuono" })
-        local shieldBlock  = FindBestSpellInRanks({ 2565 }, { "Shield Block", "Blocco con lo Scudo" })
-        local sunder       = FindBestSpellInRanks({ 7386, 7405, 8380, 11596, 11597, 25225 }, { "Sunder Armor", "Fendi Armatura" })
-        local mortalStrike = FindBestSpellInRanks({ 12294, 21551, 21552, 21553, 25248, 30330, 47486 }, { "Mortal Strike", "Assalto Mortale" })
+        local battleShout    = FindBestSpellInRanks({ 6673, 5242, 6192, 11549, 11550, 11551, 25289, 2048, 47436 }, { "Battle Shout", "Urlo di Battaglia" })
+        local execute        = FindBestSpellInRanks({ 5308, 20658, 20660, 20661, 20662, 25236, 47471 }, { "Execute", "Esecuzione" })
+        local shieldSlam     = FindBestSpellInRanks({ 23922, 23923, 23924, 23925, 25258, 47488 }, { "Shield Slam", "Colpo di Scudo" })
+        local revenge        = FindBestSpellInRanks({ 6572, 6574, 7379, 11600, 11601, 25288, 57823 }, { "Revenge", "Rivincita" })
+        local devastate      = FindBestSpellInRanks({ 20243, 30016, 30022, 47498 }, { "Devastate", "Devastazione" })
+        local shockwave      = FindBestSpellInRanks({ 46968, 12809 }, { "Shockwave", "Onda d'Urto", "Concussion Blow", "Colpo Stordente" })
+        local thunderClap    = FindBestSpellInRanks({ 6343, 8198, 8204, 8205, 11580, 11581, 25264, 47502 }, { "Thunder Clap", "Tuono" })
+        local demoShout      = FindBestSpellInRanks({ 1160, 6190, 11554, 11555, 11556, 25202, 25203, 47437 }, { "Demoralizing Shout", "Urlo Demoralizzante" })
+        local shieldBlock    = FindBestSpellInRanks({ 2565 }, { "Shield Block", "Blocco con lo Scudo" })
+        local sunder         = FindBestSpellInRanks({ 7386, 7405, 8380, 11596, 11597, 25225 }, { "Sunder Armor", "Fendi Armatura" })
+        local mortalStrike   = FindBestSpellInRanks({ 12294, 21551, 21552, 21553, 25248, 30330, 47486 }, { "Mortal Strike", "Assalto Mortale" })
         local spearingStrike = FindBestSpellInRanks({}, { "Spearing Strike", "Colpo Perforante" })
-        local overpower    = FindBestSpellInRanks({ 7384, 7887, 11584, 11585 }, { "Overpower", "Sopraffazione" })
-        local bloodthirst  = FindBestSpellInRanks({ 23881, 23892, 23893, 23894, 25251, 30335 }, { "Bloodthirst", "Sete di Sangue" })
-        local whirlwind    = FindBestSpellInRanks({ 1680 }, { "Whirlwind", "Turbine" })
-        local victoryRush  = FindBestSpellInRanks({ 34428 }, { "Victory Rush", "Frenesia della Vittoria" })
-        local rend         = FindBestSpellInRanks({ 772, 6546, 6547, 6548, 11572, 11573, 11574, 25208, 47465 }, { "Rend", "Lacerazione" })
-        local slam         = FindBestSpellInRanks({ 1464, 8820, 11604, 11605, 25241, 25242, 47475 }, { "Slam", "Contusione" })
-        local heroicStrike = FindBestSpellInRanks({ 78, 284, 285, 1608, 11564, 11565, 11566, 11567, 25286, 47450 }, { "Heroic Strike", "Assalto Eroico" })
+        local overpower      = FindBestSpellInRanks({ 7384, 7887, 11584, 11585 }, { "Overpower", "Sopraffazione" })
+        local bloodthirst    = FindBestSpellInRanks({ 23881, 23892, 23893, 23894, 25251, 30335 }, { "Bloodthirst", "Sete di Sangue" })
+        local whirlwind      = FindBestSpellInRanks({ 1680 }, { "Whirlwind", "Turbine" })
+        local victoryRush    = FindBestSpellInRanks({ 34428 }, { "Victory Rush", "Frenesia della Vittoria" })
+        local rend           = FindBestSpellInRanks({ 772, 6546, 6547, 6548, 11572, 11573, 11574, 25208, 47465 }, { "Rend", "Lacerazione" })
+        local slam           = FindBestSpellInRanks({ 1464, 8820, 11604, 11605, 25241, 25242, 47475 }, { "Slam", "Contusione" })
+        local heroicStrike   = FindBestSpellInRanks({ 78, 284, 285, 1608, 11564, 11565, 11566, 11567, 25286, 47450 }, { "Heroic Strike", "Assalto Eroico" })
+
+        local cType = canAttack and UnitCreatureType and SafeCall(UnitCreatureType, "target") or nil
+        local isSpearBonus = IsAccessible(cType) and (cType == "Giant" or cType == "Gigante" or cType == "Dragonkin" or cType == "Dragoide")
 
         if battleShout and ctx.inCombat and ctx.power >= 10 and not UnitHasAuraNamed("player", { "Battle Shout", "Commanding Shout", "Urlo di Battaglia" }) then
             AddCandidate(battleShout, "BUFF", "Battle Shout: +Attack Power", { noRangeCheck = true })
@@ -1325,52 +1621,63 @@ local function BuildRotation(ctx)
             if canAttack and revenge then
                 AddCandidate(revenge, "PROC", "Revenge: Contrattacco ad alta minaccia", { requireUsable = true })
             end
-            if canAttack and spearingStrike then
-                AddCandidate(spearingStrike, "STRIKE", "Spearing Strike: Danno/minaccia", { requireUsable = true })
-            end
-            if canAttack and shockwave then
-                AddCandidate(shockwave, "STUN", "Shockwave: Cono stordimento/minaccia", { noRangeCheck = true })
-            end
-            if canAttack and thunderClap then
-                AddCandidate(thunderClap, "AOE", "Thunder Clap: Rallenta attacchi nemici", { noRangeCheck = true })
-            end
             if canAttack and devastate then
                 AddCandidate(devastate, "MINACCIA", "Devastate: Danno e Sunder Armor")
-            elseif canAttack and sunder then
-                AddCandidate(sunder, "DEBUFF", "Sunder Armor: Riduci armatura e accumula minaccia")
+            elseif canAttack and sunder and not UnitHasDebuffNamed("target", { "Sunder Armor", "Fendi Armatura" }, false, 3.0, 5) then
+                AddCandidate(sunder, "SUNDER", "Sunder Armor (fino a 5 stack): armatura & minaccia")
+            end
+            if canAttack and thunderClap then
+                AddCandidate(thunderClap, "AOE", "Thunder Clap: Minaccia AoE & rallenta attacchi", { noRangeCheck = true })
+            end
+            if canAttack and demoShout and ctx.power >= 10 and ctx.targetHp >= 35 and not UnitHasDebuffNamed("target", { "Demoralizing Shout", "Urlo Demoralizzante" }, false, 3.0) then
+                AddCandidate(demoShout, "MITIGAZIONE", "Demoralizing Shout: Riduci danno fisico nemico", { noRangeCheck = true })
+            end
+            if canAttack and shockwave then
+                AddCandidate(shockwave, "STUN", "Stordimento / Controllo tank", { noRangeCheck = true })
+            end
+            if canAttack and spearingStrike then
+                AddCandidate(spearingStrike, isSpearBonus and "SPEAR +" or "STRIKE", "Spearing Strike", { requireUsable = true })
             end
         elseif canAttack and isFury then
             if bloodthirst then AddCandidate(bloodthirst, "BURST", "Bloodthirst su ricarica") end
             if whirlwind then AddCandidate(whirlwind, "AOE", "Whirlwind su ricarica", { noRangeCheck = true, requireUsable = true }) end
-            if spearingStrike then AddCandidate(spearingStrike, "STRIKE", "Spearing Strike", { requireUsable = true }) end
+            if overpower then AddCandidate(overpower, "PROC", "Overpower prima che scada", { requireUsable = true }) end
+            if spearingStrike then AddCandidate(spearingStrike, isSpearBonus and "SPEAR +" or "STRIKE", "Spearing Strike", { requireUsable = true }) end
             if slam and UnitHasAuraNamed("player", { "Bloodsurge", "Slam!", "Ondata di Sangue" }) then
                 AddCandidate(slam, "PROC", "Slam istantaneo (Bloodsurge)!")
             end
-            if victoryRush then AddCandidate(victoryRush, "PROC", "Victory Rush", { requireUsable = true }) end
         elseif canAttack then
             if overpower then
-                AddCandidate(overpower, "PROC", "Overpower: Colpo imparabile su schivata", { requireUsable = true })
+                AddCandidate(overpower, "PROC", "Overpower: Schivata o proc Bloodthrill!", { requireUsable = true })
             end
             if mortalStrike then AddCandidate(mortalStrike, "BURST", "Mortal Strike su ricarica") end
-            if spearingStrike then AddCandidate(spearingStrike, "STRIKE", "Spearing Strike", { requireUsable = true }) end
-            if rend and not UnitHasDebuffNamed("target", { "Rend", "Lacerazione" }, true, 1.5) then
-                AddCandidate(rend, "DOT", "Rend: Applica sanguinamento")
+            if rend and ctx.targetHp >= 30 and not UnitHasDebuffNamed("target", { "Rend", "Lacerazione" }, true, 0.5) then
+                AddCandidate(rend, "DOT", "Rend: Sanguinamento & attiva Bloodthrill")
+            end
+            if spearingStrike and isSpearBonus then
+                AddCandidate(spearingStrike, "SPEAR x2", "Spearing Strike bonus su Giganti/Dragoidi!", { requireUsable = true })
+            elseif spearingStrike then
+                AddCandidate(spearingStrike, "STRIKE", "Spearing Strike", { requireUsable = true })
+            end
+            if slam and (hasSlamTalent or UnitHasAuraNamed("player", { "Bloodsurge", "Slam!", "Ondata di Sangue" })) then
+                AddCandidate(slam, "FILLER", "Slam (no swing reset con Improved Slam)")
             end
             if whirlwind then AddCandidate(whirlwind, "AOE", "Whirlwind", { noRangeCheck = true, requireUsable = true }) end
-            if slam and (hasSlamTalent or UnitHasAuraNamed("player", { "Bloodsurge", "Slam!", "Ondata di Sangue" })) then
-                AddCandidate(slam, "FILLER", "Slam")
-            end
         end
 
-        if canAttack and ctx.power >= 50 and heroicStrike then
+        if canAttack and ctx.power >= 55 and heroicStrike then
             AddCandidate(heroicStrike, "RABBIA", "Heroic Strike: Scarica rabbia in eccesso")
         end
 
     ---------------------------------------------------------------------------
-    -- 3. MAGE ROTATION (Arcane, Fire, Frost)
+    -- 3. MAGE ROTATION (WoW Forever: Arcane Wrath + Heating Up, Winter's Chill x5 + CoC, Fire)
     ---------------------------------------------------------------------------
     elseif cls == "MAGE" then
+        local sp = DetectSpecProfile(ctx)
+        local isArcane, isFire = sp.isArcane, sp.isFire
+
         local arcaneBlast    = FindBestSpellInRanks({ 30451, 42894, 42896, 42897 }, { "Arcane Blast", "Detonazione Arcana" })
+        local arcaneWrath    = FindBestSpellInRanks({}, { "Arcane Wrath", "Ira Arcana" })
         local arcaneBarrage  = FindBestSpellInRanks({ 44425, 44780, 44781 }, { "Arcane Barrage", "Sbarramento Arcano" })
         local arcaneMissiles = FindBestSpellInRanks({ 5143, 5144, 5145, 8416, 8417, 10211, 10212, 25345, 42846 }, { "Arcane Missiles", "Dardi Arcani" })
         local livingBomb     = FindBestSpellInRanks({ 44457, 55359, 55360 }, { "Living Bomb", "Bomba Vivente" })
@@ -1379,32 +1686,42 @@ local function BuildRotation(ctx)
         local frostfireBolt  = FindBestSpellInRanks({ 44614, 47610 }, { "Frostfire Bolt", "Dardo di Fuocogelo" })
         local fireball       = FindBestSpellInRanks({ 133, 143, 145, 3140, 8400, 8401, 8402, 10148, 10149, 10150, 10151, 25306, 42833 }, { "Fireball", "Palla di Fuoco" })
         local fireBlast      = FindBestSpellInRanks({ 2136, 2137, 2138, 8412, 8413, 10197, 10199, 10200, 27079, 42873 }, { "Fire Blast", "Detonazione di Fuoco" })
+        local iceBarrier     = FindBestSpellInRanks({ 11426, 13031, 13032, 13033, 27134, 43039 }, { "Ice Barrier", "Barriera di Ghiaccio" })
+        local coneOfCold     = FindBestSpellInRanks({ 120, 8492, 10159, 10160, 10161, 27087, 42931 }, { "Cone of Cold", "Cono di Freddo" })
         local deepFreeze     = FindBestSpellInRanks({ 44572 }, { "Deep Freeze", "Congelamento Profondo" })
         local iceLance       = FindBestSpellInRanks({ 30455, 42913, 42914 }, { "Ice Lance", "Lancia di Ghiaccio" })
         local frostbolt      = FindBestSpellInRanks({ 116, 205, 837, 7322, 8406, 8407, 8408, 10179, 10180, 10181, 25304, 42842 }, { "Frostbolt", "Dardo di Gelo" })
 
-        local isArcane = ((ctx.tabIdx == 1) or HasTalent("arcane blast", "arcane power", "missile barrage")) and arcaneBlast
-        local isFire   = (not isArcane) and ((ctx.tabIdx == 2) or HasTalent("pyroblast", "hot streak", "living bomb", "ignite", "combustion", "improved scorch")) and (fireball or frostfireBolt)
-
         if canAttack then
-            if ctx.targetHp <= 18 and fireBlast then
-                AddCandidate(fireBlast, "FINISHER", "Fire Blast: Colpo istantaneo finale")
-            end
-            if isArcane then
+            if isArcane and (arcaneBlast or arcaneWrath) then
                 if UnitHasAuraNamed("player", { "Missile Barrage", "Sbarramento di Dardi" }) and arcaneMissiles then
                     AddCandidate(arcaneMissiles, "PROC", "Arcane Missiles su Missile Barrage!")
                 end
-                AddCandidate(arcaneBlast, "NUKE", "Arcane Blast")
+                if pyroblast and (UnitHasAuraNamed("player", { "Heating Up", "Riscaldamento" }, false, nil, 3) or UnitHasAuraNamed("player", { "Hot Streak", "Serie Positiva" })) then
+                    AddCandidate(pyroblast, "PROC", "Pyroblast rapido (3x Heating Up)!")
+                end
+                if arcaneWrath and UnitHasAuraNamed("player", { "Arcane Blast", "Detonazione Arcana" }, false, nil, 3) then
+                    AddCandidate(arcaneWrath, "BURST", "Arcane Wrath con stack Arcane Blast!")
+                end
+                if ctx.targetHp <= 18 and fireBlast then
+                    AddCandidate(fireBlast, "FINISHER", "Fire Blast: Colpo istantaneo finale")
+                end
+                if arcaneBlast then AddCandidate(arcaneBlast, "NUKE", "Arcane Blast: accumula stack") end
+                if arcaneWrath then AddCandidate(arcaneWrath, "BURST", "Arcane Wrath") end
                 if arcaneBarrage then AddCandidate(arcaneBarrage, "INSTANT", "Arcane Barrage") end
-            elseif isFire then
-                if UnitHasAuraNamed("player", { "Hot Streak", "Serie Positiva" }) and pyroblast then
-                    AddCandidate(pyroblast, "PROC", "Pyroblast istantaneo (Hot Streak)!")
+                if fireball then AddCandidate(fireball, "FILLER", "Fireball") end
+            elseif isFire and (fireball or frostfireBolt) then
+                if (UnitHasAuraNamed("player", { "Hot Streak", "Serie Positiva" }) or UnitHasAuraNamed("player", { "Heating Up", "Riscaldamento" }, false, nil, 3)) and pyroblast then
+                    AddCandidate(pyroblast, "PROC", "Pyroblast su Heating Up / Hot Streak!")
+                end
+                if ctx.targetHp <= 18 and fireBlast then
+                    AddCandidate(fireBlast, "FINISHER", "Fire Blast: Colpo istantaneo finale")
                 end
                 if livingBomb and not UnitHasDebuffNamed("target", { "Living Bomb", "Bomba Vivente" }, true) then
                     AddCandidate(livingBomb, "DOT", "Living Bomb")
                 end
                 if scorch and HasTalent("improved scorch") and not UnitHasDebuffNamed("target", { "Improved Scorch", "Scorch", "Bruciatura" }, false, 3.0) then
-                    AddCandidate(scorch, "DEBUFF", "Scorch: +5% Critico Fuoco")
+                    AddCandidate(scorch, "DEBUFF", "Scorch: +Critico Fuoco")
                 end
                 if fireBlast then AddCandidate(fireBlast, "INSTANT", "Fire Blast") end
                 if frostfireBolt and not fireball then
@@ -1416,8 +1733,14 @@ local function BuildRotation(ctx)
                     if fireball then AddCandidate(fireball, "NUKE", "Fireball") end
                 end
             else
+                if iceBarrier and not UnitHasAuraNamed("player", { "Ice Barrier", "Barriera di Ghiaccio" }) then
+                    AddCandidate(iceBarrier, "BUFF", "Ice Barrier: +15% Danno Gelo", { noRangeCheck = true })
+                end
                 if deepFreeze then
                     AddCandidate(deepFreeze, "STUN", "Deep Freeze", { requireUsable = true })
+                end
+                if coneOfCold and UnitHasDebuffNamed("target", { "Winter's Chill", "Freddo Invernale" }, false, nil, 5) then
+                    AddCandidate(coneOfCold, "SHATTER", "Cone of Cold x5 Winter's Chill (+100% dmg)!")
                 end
                 if frostfireBolt and UnitHasAuraNamed("player", { "Brain Freeze", "Congelamento Cerebrale" }) then
                     AddCandidate(frostfireBolt, "PROC", "Frostfire Bolt (Brain Freeze)!")
@@ -1425,8 +1748,11 @@ local function BuildRotation(ctx)
                 if iceLance and (UnitHasAuraNamed("player", { "Fingers of Frost", "Dita di Gelo" }) or UnitHasDebuffNamed("target", { "Frost Nova", "Freeze", "Frostbite" })) then
                     AddCandidate(iceLance, "CRIT", "Ice Lance su bersaglio congelato!")
                 end
+                if ctx.targetHp <= 18 and fireBlast then
+                    AddCandidate(fireBlast, "FINISHER", "Fire Blast istantaneo finale")
+                end
                 if frostbolt then
-                    AddCandidate(frostbolt, "NUKE", "Frostbolt: Danno e rallentamento")
+                    AddCandidate(frostbolt, "NUKE", "Frostbolt: Danno & accumula Winter's Chill")
                 elseif frostfireBolt then
                     AddCandidate(frostfireBolt, "NUKE", "Frostfire Bolt")
                 elseif fireball then
@@ -1437,13 +1763,18 @@ local function BuildRotation(ctx)
         end
 
     ---------------------------------------------------------------------------
-    -- 4. ROGUE ROTATION (Assassination, Combat, Subtlety)
+    -- 4. ROGUE ROTATION (WoW Forever: Shank + Boot Knife, Death Mark, Mutilate)
     ---------------------------------------------------------------------------
     elseif cls == "ROGUE" then
+        local sp = DetectSpecProfile(ctx)
+        local isAssassination, isSubtlety = sp.isAssassination, sp.isSubtlety
+
         local ambush       = FindBestSpellInRanks({ 8676, 8724, 8725, 11267, 11268, 11269, 27441, 48691 }, { "Ambush", "Agguato" })
         local garrote      = FindBestSpellInRanks({ 703, 8631, 8632, 8633, 11289, 11290, 26839, 26884, 48676 }, { "Garrote", "Garrota" })
         local cheapShot    = FindBestSpellInRanks({ 1833 }, { "Cheap Shot", "Colpo Basso" })
         local sliceAndDice = FindBestSpellInRanks({ 5171, 6774 }, { "Slice and Dice", "Affettamento" })
+        local deathMark    = FindBestSpellInRanks({}, { "Death Mark", "Marchio della Morte" })
+        local ghostlyStrike = FindBestSpellInRanks({ 14278 }, { "Ghostly Strike", "Colpo Spettrale" })
         local mutilate     = FindBestSpellInRanks({ 1329, 34411, 34412, 34413, 48663, 48666 }, { "Mutilate", "Mutilazione" })
         local envenom      = FindBestSpellInRanks({ 32645, 32684, 57992, 57993 }, { "Envenom", "Avvelenamento" })
         local rupture      = FindBestSpellInRanks({ 1943, 8639, 8640, 11273, 11274, 11275, 26867, 48672 }, { "Rupture", "Perforazione" })
@@ -1456,6 +1787,7 @@ local function BuildRotation(ctx)
 
         if canAttack then
             if ctx.isStealthed then
+                if isSubtlety and garrote then AddCandidate(garrote, "STEALTH", "Garrote: Sanguinamento potenziato", { requireUsable = true }) end
                 if ambush then AddCandidate(ambush, "STEALTH", "Ambush da Furtività!", { requireUsable = true }) end
                 if garrote then AddCandidate(garrote, "STEALTH", "Garrote: Sanguinamento da Furtività", { requireUsable = true }) end
                 if cheapShot then AddCandidate(cheapShot, "STUN", "Cheap Shot: Apri con stordimento") end
@@ -1467,15 +1799,16 @@ local function BuildRotation(ctx)
             if ctx.comboPoints >= 1 and not hasSnD and sliceAndDice then
                 AddCandidate(sliceAndDice, "BUFF", "Slice and Dice: +Velocità d'attacco", { noRangeCheck = true })
             end
-            if shank and ctx.power <= 85 then
-                AddCandidate(shank, "ENERGY", "Shank: Rigenera Energia + Proc", { requireUsable = true })
+            if shank and (ctx.comboPoints < 5 or isAssassination) then
+                AddCandidate(shank, "VENOM", "Shank: 5 Energia + Venom / Boot Knife", { requireUsable = true })
             end
-            local isAssassination = (ctx.tabIdx == 1) or HasTalent("mutilate", "venom", "cut to the chase")
-            local isSubtlety = (ctx.tabIdx == 3) or HasTalent("hemorrhage", "boot knife", "premeditation")
             if (ctx.comboPoints >= 4 or (ctx.targetHp <= 20 and ctx.comboPoints >= 2)) then
+                if isSubtlety and deathMark and ctx.targetHp >= 25 then
+                    AddCandidate(deathMark, "BURST", "Death Mark: Accumula & detona i danni!", { requireUsable = true })
+                end
                 if isAssassination and envenom then
                     AddCandidate(envenom, "FINISHER", "Envenom: Consuma combo con veleno")
-                elseif rupture and ctx.targetHp > 35 and not UnitHasDebuffNamed("target", { "Rupture", "Perforazione" }, true, 2.0) then
+                elseif rupture and ctx.targetHp > 30 and not UnitHasDebuffNamed("target", { "Rupture", "Perforazione" }, true, 2.0) then
                     AddCandidate(rupture, "DOT", "Rupture: Sanguinamento ad alto danno")
                 elseif eviscerate then
                     AddCandidate(eviscerate, "FINISHER", "Eviscerate: Consuma i punti combo")
@@ -1485,6 +1818,8 @@ local function BuildRotation(ctx)
                 AddCandidate(mutilate, "BUILDER", "Mutilate: Genera 2 punti combo")
             elseif isSubtlety and hemorrhage then
                 AddCandidate(hemorrhage, "BUILDER", "Hemorrhage: Debuff & combo")
+            elseif isSubtlety and ghostlyStrike then
+                AddCandidate(ghostlyStrike, "BUILDER", "Ghostly Strike")
             elseif hemorrhage and HasTalent("hemorrhage") then
                 AddCandidate(hemorrhage, "BUILDER", "Hemorrhage: Debuff & combo")
             elseif sinister then
@@ -1495,14 +1830,19 @@ local function BuildRotation(ctx)
         end
 
     ---------------------------------------------------------------------------
-    -- 5. WARLOCK ROTATION (Affliction, Demonology, Destruction)
+    -- 5. WARLOCK ROTATION (WoW Forever: Affliction Wrack + Banes, Destro, Demo)
     ---------------------------------------------------------------------------
     elseif cls == "WARLOCK" then
+        local sp = DetectSpecProfile(ctx)
+        local isDestro = sp.isDestro
+
         local haunt      = FindBestSpellInRanks({ 48181, 59161, 59163, 59164 }, { "Haunt", "Infestazione" })
         local ua         = FindBestSpellInRanks({ 30108, 30404, 30405, 47841, 47843 }, { "Unstable Affliction", "Afflizione Instabile" })
         local agony      = FindBestSpellInRanks({ 980, 1014, 6217, 11711, 11712, 11713, 27218, 47864 }, { "Bane of Agony", "Curse of Agony", "Maledizione dell'Agonia", "Anatema dell'Agonia" })
         local corruption = FindBestSpellInRanks({ 172, 6222, 6223, 7648, 11671, 11672, 25311, 27216, 47813 }, { "Corruption", "Corruzione" })
+        local siphonLife = FindBestSpellInRanks({ 18265, 18879, 18880, 18881, 27264, 30911 }, { "Siphon Life", "Aspirazione Vitale", "Risucchio Vitale" })
         local immolate   = FindBestSpellInRanks({ 348, 707, 1094, 2941, 11665, 11667, 11668, 27215, 47811 }, { "Immolate", "Immolazione" })
+        local wrack      = FindBestSpellInRanks({}, { "Wrack", "Strazio" })
         local conflag    = FindBestSpellInRanks({ 17962 }, { "Conflagrate", "Conflagrazione" })
         local chaosBolt  = FindBestSpellInRanks({ 50796, 59170, 59171, 59172 }, { "Chaos Bolt", "Dardo del Caos" })
         local incinerate = FindBestSpellInRanks({ 29722, 32231, 47837, 47838 }, { "Incinerate", "Incenerimento" })
@@ -1511,12 +1851,11 @@ local function BuildRotation(ctx)
         local drainHope  = FindBestSpellInRanks({}, { "Drain Hope" })
         local drainSoul  = FindBestSpellInRanks({ 1120, 8288, 8289, 11675, 27217, 47855 }, { "Drain Soul", "Risucchio d'Anima" })
 
-        local isDestro = (ctx.tabIdx == 3) or HasTalent("conflagrate", "chaos bolt", "shadowburn", "ruin", "backlash")
         if canAttack then
             if drainSoul and (ctx.targetHp <= 15 or (not isDestro and ctx.targetHp <= 20)) then
                 AddCandidate(drainSoul, "SHARD", "Drain Soul: Frammento / Esecuzione < 20%")
             end
-            if isDestro then -- Destruction
+            if isDestro then
                 if UnitHasAuraNamed("player", { "Backlash", "Ritorno di Fiamma" }) then
                     if incinerate then AddCandidate(incinerate, "PROC", "Incinerate istantaneo (Backlash)!")
                     elseif shadowbolt then AddCandidate(shadowbolt, "PROC", "Shadow Bolt istantaneo (Backlash)!") end
@@ -1531,9 +1870,12 @@ local function BuildRotation(ctx)
                 if ctx.targetHp <= 25 and shadowburn then
                     AddCandidate(shadowburn, "FINISHER", "Shadowburn")
                 end
+                if agony and ctx.targetHp >= 45 and not UnitHasDebuffNamed("target", { "Bane of Agony", "Curse of Agony", "Maledizione dell'Agonia", "Anatema dell'Agonia" }, true, 1.5) then
+                    AddCandidate(agony, "DOT", "Bane of Agony")
+                end
                 if incinerate then AddCandidate(incinerate, "NUKE", "Incinerate")
                 elseif shadowbolt then AddCandidate(shadowbolt, "NUKE", "Shadow Bolt") end
-            else -- Affliction / Demonology / Leveling
+            else
                 if shadowbolt and UnitHasAuraNamed("player", { "Shadow Trance", "Trance d'Ombra" }) then
                     AddCandidate(shadowbolt, "PROC", "Shadow Bolt istantaneo (Nightfall)!")
                 end
@@ -1544,24 +1886,30 @@ local function BuildRotation(ctx)
                     AddCandidate(ua, "DOT", "Unstable Affliction")
                 end
                 if agony and not UnitHasDebuffNamed("target", { "Bane of Agony", "Curse of Agony", "Maledizione dell'Agonia", "Anatema dell'Agonia" }, true, 1.5) then
-                    AddCandidate(agony, "DOT", "Agony DoT")
+                    AddCandidate(agony, "DOT", "Bane of Agony")
                 end
                 if corruption and not UnitHasDebuffNamed("target", { "Corruption", "Corruzione" }, true, 1.5) then
                     AddCandidate(corruption, "DOT", "Corruption")
                 end
-                if immolate and not ua and not UnitHasDebuffNamed("target", { "Immolate", "Immolazione" }, true, 1.5) then
+                if siphonLife and not UnitHasDebuffNamed("target", { "Siphon Life", "Aspirazione Vitale", "Risucchio Vitale" }, true, 1.5) then
+                    AddCandidate(siphonLife, "DOT", "Siphon Life")
+                end
+                if immolate and not ua and not wrack and not UnitHasDebuffNamed("target", { "Immolate", "Immolazione" }, true, 1.5) then
                     AddCandidate(immolate, "DOT", "Immolate")
                 end
+                if wrack then AddCandidate(wrack, "WRACK", "Wrack: accelera tutti i tuoi DoT 2x!") end
                 if drainHope then AddCandidate(drainHope, "DRAIN", "Drain Hope", { requireUsable = true }) end
                 if shadowbolt then AddCandidate(shadowbolt, "NUKE", "Shadow Bolt") end
             end
         end
 
     ---------------------------------------------------------------------------
-    -- 6. PRIEST ROTATION (Shadow, Discipline, Holy)
+    -- 6. PRIEST ROTATION (WoW Forever: Shadow + Dark Inspiration, Disc Penance, Holy)
     ---------------------------------------------------------------------------
     elseif cls == "PRIEST" then
-        local isShadow = (ctx.tabIdx == 3) or HasTalent("shadowform", "mind flay", "vampiric touch") or UnitHasAuraNamed("player", { "Shadowform", "Forma d'Ombra" })
+        local sp = DetectSpecProfile(ctx)
+        local isShadow = sp.isShadow
+
         local vt         = FindBestSpellInRanks({ 34914, 34916, 34917, 48160 }, { "Vampiric Touch", "Tocco Vampirico" })
         local devPlague  = FindBestSpellInRanks({ 2944, 19276, 19277, 19278, 19279, 19280, 25467, 48300 }, { "Devouring Plague", "Piaga Divoratrice" })
         local swp        = FindBestSpellInRanks({ 589, 594, 970, 992, 2767, 10892, 10893, 10894, 25368, 48125 }, { "Shadow Word: Pain", "Parola d'Ombra: Dolore" })
@@ -1574,7 +1922,7 @@ local function BuildRotation(ctx)
         local smite      = FindBestSpellInRanks({ 585, 591, 598, 984, 1004, 6060, 10933, 10934, 25364, 48123 }, { "Smite", "Punizione" })
 
         if canAttack then
-            if swd and ctx.targetHp <= 20 then AddCandidate(swd, "ESECUZIONE", "Shadow Word: Death") end
+            if swd and ctx.targetHp <= 25 then AddCandidate(swd, "ESECUZIONE", "Shadow Word: Death < 25%") end
             if smite and UnitHasAuraNamed("player", { "Surge of Light", "Onda di Luce" }) then
                 AddCandidate(smite, "PROC", "Smite istantaneo (Surge of Light)!")
             end
@@ -1582,17 +1930,19 @@ local function BuildRotation(ctx)
                 if vt and not UnitHasDebuffNamed("target", { "Vampiric Touch", "Tocco Vampirico" }, true, 1.5) then
                     AddCandidate(vt, "DOT", "Vampiric Touch")
                 end
-                if devPlague and not UnitHasDebuffNamed("target", { "Devouring Plague", "Piaga Divoratrice" }, true, 1.5) then
+                if swp and not UnitHasDebuffNamed("target", { "Shadow Word: Pain", "Parola d'Ombra: Dolore" }, true, 1.5) then
+                    AddCandidate(swp, "DOT", "Shadow Word: Pain (DoT critico)")
+                end
+                if devPlague and ctx.targetHp >= 25 and not UnitHasDebuffNamed("target", { "Devouring Plague", "Piaga Divoratrice" }, true, 1.5) then
                     AddCandidate(devPlague, "DOT", "Devouring Plague")
                 end
-                if swp and not UnitHasDebuffNamed("target", { "Shadow Word: Pain", "Parola d'Ombra: Dolore" }, true, 1.5) then
-                    AddCandidate(swp, "DOT", "Shadow Word: Pain")
-                end
                 if chastise then AddCandidate(chastise, "BURST", "Chastise") end
-                if mindBlast then AddCandidate(mindBlast, "BURST", "Mind Blast") end
-                if mindFlay then AddCandidate(mindFlay, "CHANNEL", "Mind Flay") elseif smite then AddCandidate(smite, "NUKE", "Smite") end
+                if mindBlast then AddCandidate(mindBlast, "BURST", "Mind Blast su ricarica") end
+                if mindFlay then AddCandidate(mindFlay, "CHANNEL", "Mind Flay: completa il channel") elseif smite then AddCandidate(smite, "NUKE", "Smite") end
             else
-                if holyFire then AddCandidate(holyFire, "DOT", "Holy Fire") end
+                if holyFire and not UnitHasDebuffNamed("target", { "Holy Fire", "Fuoco Sacro" }, true, 1.5) then
+                    AddCandidate(holyFire, "DOT", "Holy Fire")
+                end
                 if chastise then AddCandidate(chastise, "BURST", "Chastise") end
                 if swp and not UnitHasDebuffNamed("target", { "Shadow Word: Pain", "Parola d'Ombra: Dolore" }, true, 1.5) then
                     AddCandidate(swp, "DOT", "Shadow Word: Pain")
@@ -1604,22 +1954,26 @@ local function BuildRotation(ctx)
         end
 
     ---------------------------------------------------------------------------
-    -- 7. HUNTER ROTATION (BM, Marksmanship, Survival)
+    -- 7. HUNTER ROTATION (WoW Forever: BM Summon Hawk, MM Sniper Shot, Survival Melee)
     ---------------------------------------------------------------------------
     elseif cls == "HUNTER" then
-        local killShot    = FindBestSpellInRanks({ 53351, 61005, 61006 }, { "Kill Shot", "Tiro Mortale" })
-        local killCmd     = FindBestSpellInRanks({ 34026 }, { "Kill Command", "Ordine di Morte" })
-        local mark        = FindBestSpellInRanks({ 1130, 14323, 14324, 14325, 53338 }, { "Hunter's Mark", "Marchio del Cacciatore" })
-        local sting       = FindBestSpellInRanks({ 1978, 13549, 13550, 13551, 13552, 13553, 13554, 13555, 25295, 27016, 49001 }, { "Serpent Sting", "Morso del Serpente" })
-        local chimera     = FindBestSpellInRanks({ 53209 }, { "Chimera Shot", "Tiro della Chimera" })
-        local explosive   = FindBestSpellInRanks({ 53301, 60051, 60052, 60053 }, { "Explosive Shot", "Tiro Esplosivo" })
-        local sniperShot  = FindBestSpellInRanks({}, { "Sniper Shot", "Tiro da Cecchino" })
-        local blackArrow  = FindBestSpellInRanks({ 3674, 63668, 63669, 63670 }, { "Black Arrow", "Freccia Nera" })
-        local aimed       = FindBestSpellInRanks({ 19434, 20900, 20901, 20902, 20903, 20904, 27065, 49050 }, { "Aimed Shot", "Tiro Mirato" })
-        local multi       = FindBestSpellInRanks({ 2643, 14288, 14289, 14290, 25294, 27021, 49048 }, { "Multi-Shot", "Tiro Multiplo" })
-        local arcane      = FindBestSpellInRanks({ 3044, 14281, 14282, 14283, 14284, 14285, 14286, 14287, 27019, 49045 }, { "Arcane Shot", "Tiro Arcano" })
-        local steady      = FindBestSpellInRanks({ 34120, 49051, 49052 }, { "Steady Shot", "Tiro Stabilizzato" })
-        local striderKick = FindBestSpellInRanks({}, { "Strider Kick" })
+        local sp = DetectSpecProfile(ctx)
+        local isSurvival = sp.isSurvival
+
+        local killShot     = FindBestSpellInRanks({ 53351, 61005, 61006 }, { "Kill Shot", "Tiro Mortale" })
+        local killCmd      = FindBestSpellInRanks({ 34026 }, { "Kill Command", "Ordine di Morte" })
+        local summonHawk   = FindBestSpellInRanks({}, { "Summon Hawk", "Evoca Falco" })
+        local mark         = FindBestSpellInRanks({ 1130, 14323, 14324, 14325, 53338 }, { "Hunter's Mark", "Marchio del Cacciatore" })
+        local sting        = FindBestSpellInRanks({ 1978, 13549, 13550, 13551, 13552, 13553, 13554, 13555, 25295, 27016, 49001 }, { "Serpent Sting", "Morso del Serpente" })
+        local chimera      = FindBestSpellInRanks({ 53209 }, { "Chimera Shot", "Tiro della Chimera" })
+        local explosive    = FindBestSpellInRanks({ 53301, 60051, 60052, 60053 }, { "Explosive Shot", "Tiro Esplosivo" })
+        local sniperShot   = FindBestSpellInRanks({}, { "Sniper Shot", "Tiro da Cecchino" })
+        local blackArrow   = FindBestSpellInRanks({ 3674, 63668, 63669, 63670 }, { "Black Arrow", "Freccia Nera" })
+        local aimed        = FindBestSpellInRanks({ 19434, 20900, 20901, 20902, 20903, 20904, 27065, 49050 }, { "Aimed Shot", "Tiro Mirato" })
+        local multi        = FindBestSpellInRanks({ 2643, 14288, 14289, 14290, 25294, 27021, 49048 }, { "Multi-Shot", "Tiro Multiplo" })
+        local arcane       = FindBestSpellInRanks({ 3044, 14281, 14282, 14283, 14284, 14285, 14286, 14287, 27019, 49045 }, { "Arcane Shot", "Tiro Arcano" })
+        local steady       = FindBestSpellInRanks({ 34120, 49051, 49052 }, { "Steady Shot", "Tiro Stabilizzato" })
+        local striderKick  = FindBestSpellInRanks({}, { "Strider Kick" })
         local counterattack = FindBestSpellInRanks({ 19306, 20909, 20910, 27067, 48999 }, { "Counterattack", "Contrattacco" })
         local mongooseBite = FindBestSpellInRanks({ 1495, 14269, 14270, 14271, 36916, 53339 }, { "Mongoose Bite", "Morso della Mangusta" })
         local raptorStrike = FindBestSpellInRanks({ 2973, 14260, 14261, 14262, 14263, 14264, 14265, 14266, 27014, 48996 }, { "Raptor Strike", "Assalto del Rapace" })
@@ -1627,64 +1981,90 @@ local function BuildRotation(ctx)
         if canAttack then
             if killShot and ctx.targetHp <= 20 then AddCandidate(killShot, "ESECUZIONE", "Kill Shot < 20%!") end
             if mark and not UnitHasDebuffNamed("target", { "Hunter's Mark", "Marchio del Cacciatore" }) then
-                AddCandidate(mark, "MARK", "Hunter's Mark: +Ranged Attack Power")
+                AddCandidate(mark, "MARK", "Hunter's Mark: +Danno & abilita Expose Prey")
             end
-            if sting and not UnitHasDebuffNamed("target", { "Serpent Sting", "Morso del Serpente" }, true, 1.5) then
+            if sting and ctx.targetHp >= 30 and not UnitHasDebuffNamed("target", { "Serpent Sting", "Morso del Serpente" }, true, 1.5) then
                 AddCandidate(sting, "DOT", "Serpent Sting: Veleno continuativo")
+            end
+
+            local inMelee = raptorStrike and (IsSpellInRangeCompat(raptorStrike, "target") == 1)
+            if isSurvival and inMelee then
+                -- Survival Melee / Melee-weaving priority in WoW Forever
+                if mongooseBite then AddCandidate(mongooseBite, "MELEE", "Mongoose Bite (+Lacerate bleed!)", { requireUsable = true }) end
+                if counterattack then AddCandidate(counterattack, "MELEE", "Counterattack", { requireUsable = true }) end
+                if raptorStrike then AddCandidate(raptorStrike, "MELEE", "Raptor Strike (fuori GCD)") end
+                if striderKick then AddCandidate(striderKick, "MELEE", "Strider Kick (+30% speed exit)") end
+            end
+
+            if summonHawk then
+                AddCandidate(summonHawk, "HAWK", "Summon Hawk: Falco da combattimento", { noRangeCheck = true })
             end
             if killCmd and SafeBoolean(UnitExists and SafeCall(UnitExists, "pet"), false) then
                 AddCandidate(killCmd, "PET", "Kill Command", { noRangeCheck = true, requireUsable = true })
             end
-            if sniperShot then AddCandidate(sniperShot, "BURST", "Sniper Shot") end
+            if sniperShot then AddCandidate(sniperShot, "BURST", "Sniper Shot (+10 yd gittata)") end
             if explosive then AddCandidate(explosive, "BURST", "Explosive Shot") end
             if chimera then AddCandidate(chimera, "BURST", "Chimera Shot") end
             if blackArrow then AddCandidate(blackArrow, "DOT", "Black Arrow") end
-            if aimed then AddCandidate(aimed, "BURST", "Aimed Shot") end
+            if aimed then AddCandidate(aimed, "BURST", "Aimed Shot su ricarica") end
             if multi then AddCandidate(multi, "BURST", "Multi-Shot") end
             if arcane then AddCandidate(arcane, "INSTANT", "Arcane Shot") end
             if steady then AddCandidate(steady, "FILLER", "Steady Shot") end
             if counterattack then AddCandidate(counterattack, "MELEE", "Counterattack", { requireUsable = true }) end
-            if striderKick then AddCandidate(striderKick, "MELEE", "Strider Kick") end
             if mongooseBite then AddCandidate(mongooseBite, "MELEE", "Mongoose Bite", { requireUsable = true }) end
+            if striderKick then AddCandidate(striderKick, "MELEE", "Strider Kick") end
             if raptorStrike then AddCandidate(raptorStrike, "MELEE", "Raptor Strike") end
         end
 
     ---------------------------------------------------------------------------
-    -- 8. DRUID ROTATION (Balance, Feral Bear, Feral Cat, Resto)
+    -- 8. DRUID ROTATION (WoW Forever: Bear Primal Bite + Lacerate x5, Cat Shifting Power, Balance Eclipse)
     ---------------------------------------------------------------------------
     elseif cls == "DRUID" then
-        local faerieFire = FindBestSpellInRanks({ 770, 778, 9749, 9907, 16857, 17390, 17391, 17392, 26993 }, { "Faerie Fire", "Faerie Fire (Feral)", "Fuoco Fatato" })
-        local mangleBear = FindBestSpellInRanks({ 33878, 33986, 33987, 48564 }, { "Mangle (Bear)", "Lacerazione (Orso)" })
-        local lacerate   = FindBestSpellInRanks({ 33745, 48567, 48568 }, { "Lacerate", "Lacerazione" })
-        local swipe      = FindBestSpellInRanks({ 779, 780, 769, 9754, 9908, 26997, 48562 }, { "Swipe", "Swipe (Bear)", "Spazzata" })
-        local maul       = FindBestSpellInRanks({ 6807, 6808, 6809, 6810, 9745, 9880, 9881, 26996, 48480 }, { "Maul", "Zampata" })
+        local faerieFire  = FindBestSpellInRanks({ 770, 778, 9749, 9907, 16857, 17390, 17391, 17392, 26993 }, { "Faerie Fire", "Faerie Fire (Feral)", "Fuoco Fatato" })
+        local primalBite  = FindBestSpellInRanks({}, { "Primal Bite", "Morso Primordiale" })
+        local mangleBear  = FindBestSpellInRanks({ 33878, 33986, 33987, 48564 }, { "Mangle (Bear)", "Lacerazione (Orso)" })
+        local demoRoar    = FindBestSpellInRanks({ 99, 1735, 9490, 9747, 9898, 26998, 48560 }, { "Demoralizing Roar", "Ruggito Demoralizzante" })
+        local lacerate    = FindBestSpellInRanks({ 33745, 48567, 48568 }, { "Lacerate", "Lacerazione" })
+        local swipe       = FindBestSpellInRanks({ 779, 780, 769, 9754, 9908, 26997, 48562 }, { "Swipe", "Swipe (Bear)", "Spazzata" })
+        local maul        = FindBestSpellInRanks({ 6807, 6808, 6809, 6810, 9745, 9880, 9881, 26996, 48480 }, { "Maul", "Zampata" })
 
-        local mangleCat  = FindBestSpellInRanks({ 33876, 33982, 33983, 48566 }, { "Mangle (Cat)", "Lacerazione (Felino)" })
-        local rake       = FindBestSpellInRanks({ 1822, 1823, 1824, 9904, 27003, 48574 }, { "Rake", "Graffio" })
-        local savageRoar = FindBestSpellInRanks({ 52610 }, { "Savage Roar", "Ruggito Selvaggio" })
-        local claw       = FindBestSpellInRanks({ 1082, 3029, 5201, 9849, 9850, 27000, 48570 }, { "Claw", "Artiglio" })
-        local shred      = FindBestSpellInRanks({ 5221, 6800, 8992, 9829, 9830, 27002, 48572 }, { "Shred", "Dilaniamento" })
-        local rip        = FindBestSpellInRanks({ 1079, 9492, 9493, 9752, 9894, 9896, 27008, 49800 }, { "Rip", "Squarcio" })
-        local ferocious  = FindBestSpellInRanks({ 22568, 22827, 22828, 22829, 31018, 24248, 48577 }, { "Ferocious Bite", "Morso Feroce" })
+        local shiftingPower = FindBestSpellInRanks({}, { "Shifting Power", "Potere Mutevole", "Potere Trasformante" })
+        local mangleCat   = FindBestSpellInRanks({ 33876, 33982, 33983, 48566 }, { "Mangle (Cat)", "Lacerazione (Felino)" })
+        local rake        = FindBestSpellInRanks({ 1822, 1823, 1824, 9904, 27003, 48574 }, { "Rake", "Graffio" })
+        local savageRoar  = FindBestSpellInRanks({ 52610 }, { "Savage Roar", "Ruggito Selvaggio" })
+        local claw        = FindBestSpellInRanks({ 1082, 3029, 5201, 9849, 9850, 27000, 48570 }, { "Claw", "Artiglio" })
+        local shred       = FindBestSpellInRanks({ 5221, 6800, 8992, 9829, 9830, 27002, 48572 }, { "Shred", "Dilaniamento" })
+        local rip         = FindBestSpellInRanks({ 1079, 9492, 9493, 9752, 9894, 9896, 27008, 49800 }, { "Rip", "Squarcio" })
+        local ferocious   = FindBestSpellInRanks({ 22568, 22827, 22828, 22829, 31018, 24248, 48577 }, { "Ferocious Bite", "Morso Feroce" })
 
         local insectSwarm = FindBestSpellInRanks({ 5570, 24974, 24975, 24976, 24977, 27013, 48468 }, { "Insect Swarm", "Sciame d'Insetti" })
-        local moonfire   = FindBestSpellInRanks({ 8921, 8924, 8925, 8926, 8927, 8928, 8929, 9833, 9834, 9835, 26988, 48463 }, { "Moonfire", "Fuoco Lunare" })
-        local starsurge  = FindBestSpellInRanks({ 78674 }, { "Starsurge", "Cometa Arcana" })
-        local starfire   = FindBestSpellInRanks({ 2912, 8949, 8950, 8951, 9875, 9876, 25298, 26986, 48465 }, { "Starfire", "Fuoco Stellare" })
-        local wrath      = FindBestSpellInRanks({ 5176, 5177, 5178, 5179, 5180, 6780, 8905, 9912, 26985, 48461 }, { "Wrath", "Ira" })
+        local moonfire    = FindBestSpellInRanks({ 8921, 8924, 8925, 8926, 8927, 8928, 8929, 9833, 9834, 9835, 26988, 48463 }, { "Moonfire", "Fuoco Lunare" })
+        local starsurge   = FindBestSpellInRanks({ 78674 }, { "Starsurge", "Cometa Arcana" })
+        local starfire    = FindBestSpellInRanks({ 2912, 8949, 8950, 8951, 9875, 9876, 25298, 26986, 48465 }, { "Starfire", "Fuoco Stellare" })
+        local wrath       = FindBestSpellInRanks({ 5176, 5177, 5178, 5179, 5180, 6780, 8905, 9912, 26985, 48461 }, { "Wrath", "Ira" })
 
         if canAttack then
-            if ctx.powerType == 1 then -- Bear / Guardian
-                if mangleBear then AddCandidate(mangleBear, "THREAT", "Mangle (Bear): Danno & Minaccia") end
+            if ctx.powerType == 1 then -- Bear Tank (WoW Forever)
+                if primalBite then
+                    AddCandidate(primalBite, "THREAT", "Primal Bite: Massima minaccia su ricarica")
+                elseif mangleBear then
+                    AddCandidate(mangleBear, "THREAT", "Mangle (Bear): Danno & Minaccia")
+                end
+                if demoRoar and ctx.power >= 10 and ctx.targetHp >= 35 and not UnitHasDebuffNamed("target", { "Demoralizing Roar", "Ruggito Demoralizzante" }, false, 3.0) then
+                    AddCandidate(demoRoar, "MITIGAZIONE", "Demoralizing Roar: -Danno fisico nemico", { noRangeCheck = true })
+                end
                 if faerieFire and not UnitHasDebuffNamed("target", { "Faerie Fire", "Fuoco Fatato" }) then
                     AddCandidate(faerieFire, "DEBUFF", "Faerie Fire: Riduci armatura")
                 end
-                if lacerate and not UnitHasDebuffNamed("target", { "Lacerate", "Lacerazione" }, true, 3.0) then
-                    AddCandidate(lacerate, "DOT", "Lacerate: Minaccia e sanguinamento")
+                if lacerate and not UnitHasDebuffNamed("target", { "Lacerate", "Lacerazione" }, true, 2.5, 5) then
+                    AddCandidate(lacerate, "DOT", "Lacerate (fino a 5 stack): Sanguinamento & Threat")
                 end
                 if swipe then AddCandidate(swipe, "AOE", "Swipe: Minaccia ad area", { noRangeCheck = true }) end
                 if maul and ctx.power >= 35 then AddCandidate(maul, "RAGE", "Maul: Scarica rabbia") end
-            elseif ctx.powerType == 3 then -- Cat / Feral DPS
+            elseif ctx.powerType == 3 then -- Cat DPS (WoW Forever)
+                if shiftingPower and ctx.power < 40 then
+                    AddCandidate(shiftingPower, "ENERGY", "Shifting Power: +40 Energia dal mana!", { noRangeCheck = true })
+                end
                 if savageRoar and ctx.comboPoints >= 1 and not UnitHasAuraNamed("player", { "Savage Roar", "Ruggito Selvaggio" }, false, 1.5) then
                     AddCandidate(savageRoar, "BUFF", "Savage Roar: +30% danni fisici", { noRangeCheck = true })
                 end
@@ -1704,11 +2084,12 @@ local function BuildRotation(ctx)
                         AddCandidate(ferocious, "FINISHER", "Ferocious Bite")
                     end
                 end
-                if mangleCat then AddCandidate(mangleCat, "BUILDER", "Mangle (Cat)")
+                if primalBite then AddCandidate(primalBite, "BUILDER", "Primal Bite")
+                elseif mangleCat then AddCandidate(mangleCat, "BUILDER", "Mangle (Cat)")
                 elseif shred and ctx.isStealthed then AddCandidate(shred, "STEALTH", "Shred", { requireUsable = true })
                 elseif claw then AddCandidate(claw, "BUILDER", "Claw: Accumula combo")
                 elseif shred then AddCandidate(shred, "BUILDER", "Shred", { requireUsable = true }) end
-            else -- Caster / Balance / Resto solo
+            else -- Balance / Caster (WoW Forever 1 Wrath -> 2 Starfire Eclipse loop)
                 if starsurge then AddCandidate(starsurge, "BURST", "Starsurge") end
                 if insectSwarm and not UnitHasDebuffNamed("target", { "Insect Swarm", "Sciame d'Insetti" }, true, 1.5) then
                     AddCandidate(insectSwarm, "DOT", "Insect Swarm")
@@ -1716,60 +2097,71 @@ local function BuildRotation(ctx)
                 if moonfire and not UnitHasDebuffNamed("target", { "Moonfire", "Fuoco Lunare" }, true, 1.5) then
                     AddCandidate(moonfire, "DOT", "Moonfire")
                 end
-                if UnitHasAuraNamed("player", { "Eclipse (Lunar)", "Eclissi (Lunare)" }) and starfire then
-                    AddCandidate(starfire, "ECLIPSE", "Starfire su Eclissi Lunare!")
-                elseif UnitHasAuraNamed("player", { "Eclipse (Solar)", "Eclissi (Solare)" }) and wrath then
+                if UnitHasAuraNamed("player", { "Eclipse (Solar)", "Eclissi (Solare)" }) and wrath then
                     AddCandidate(wrath, "ECLIPSE", "Wrath su Eclissi Solare!")
+                elseif UnitHasAuraNamed("player", { "Eclipse", "Eclipse (Lunar)", "Eclissi", "Eclissi (Lunare)" }) and starfire then
+                    AddCandidate(starfire, "ECLIPSE", "Starfire potenziato da Eclipse!")
                 else
-                    if wrath then AddCandidate(wrath, "NUKE", "Wrath") end
+                    if wrath then AddCandidate(wrath, "NUKE", "Wrath (carica Eclipse)") end
                     if starfire then AddCandidate(starfire, "NUKE", "Starfire") end
                 end
             end
         end
 
     ---------------------------------------------------------------------------
-    -- 9. SHAMAN ROTATION (Elemental, Enhancement, Restoration)
+    -- 9. SHAMAN ROTATION (WoW Forever: Ele Lightning Spam + Overload, Enh Maelstrom x5 + Stormstrike)
     ---------------------------------------------------------------------------
     elseif cls == "SHAMAN" then
+        local sp = DetectSpecProfile(ctx)
+        local isEnhancement = sp.isEnhancement
+
+        local lightShield = FindBestSpellInRanks({ 324, 325, 905, 945, 8134, 10431, 10432, 25469, 25472, 49281 }, { "Lightning Shield", "Scudo di Fulmini" })
         local flameShock  = FindBestSpellInRanks({ 8050, 8052, 8053, 10447, 10448, 29228, 25457, 49233 }, { "Flame Shock", "Folgore del Fuoco" })
         local earthShock  = FindBestSpellInRanks({ 8042, 8044, 8045, 8046, 10412, 10413, 10414, 25454, 49231 }, { "Earth Shock", "Folgore della Terra" })
+        local fireNova    = FindBestSpellInRanks({ 1535, 8498, 8499, 11314, 11315, 25546, 25547, 61649, 61657 }, { "Fire Nova", "Nova di Fuoco", "Esplosione di Fuoco" })
         local lavaBurst   = FindBestSpellInRanks({ 51505, 60043 }, { "Lava Burst", "Getto di Lava" })
         local chainLight  = FindBestSpellInRanks({ 421, 930, 2860, 10605, 25442, 49271 }, { "Chain Lightning", "Catena di Fulmini" })
         local lightning   = FindBestSpellInRanks({ 403, 529, 548, 915, 943, 6041, 10391, 10392, 25449, 49238 }, { "Lightning Bolt", "Dardo Fulminante" })
         local stormstrike = FindBestSpellInRanks({ 17364 }, { "Stormstrike", "Assalto della Tempesta" })
         local lavaLash    = FindBestSpellInRanks({ 60103 }, { "Lava Lash", "Frustata di Lava" })
 
-        local isEnhancement = (ctx.tabIdx == 2) or (ctx.tabs and (ctx.tabs[2] or 0) >= 11)
-            or HasTalent("flurry", "thundering strikes", "stormstrike", "maelstrom weapon", "dual wield")
+        if lightShield and (ctx.inCombat or canAttack) and not UnitHasAuraNamed("player", { "Lightning Shield", "Scudo di Fulmini", "Water Shield", "Scudo d'Acqua" }) then
+            AddCandidate(lightShield, "BUFF", "Lightning Shield attivo", { noRangeCheck = true })
+        end
 
         if canAttack then
-            if isEnhancement then -- Enhancement (works both <40 leveling and >=40 Stormstrike)
+            if isEnhancement then
                 local hasMaelstrom = UnitHasAuraNamed("player", { "Maelstrom Weapon", "Arma del Maelstrom" }, false, nil, 5)
                 if hasMaelstrom and lightning then
                     AddCandidate(lightning, "PROC", "Lightning Bolt istantaneo (5x Maelstrom)!")
                 end
-                if stormstrike then AddCandidate(stormstrike, "BURST", "Stormstrike: Danno doppio con armi") end
-                if flameShock and not UnitHasDebuffNamed("target", { "Flame Shock", "Folgore del Fuoco" }, true, 1.5) then
+                if stormstrike then AddCandidate(stormstrike, "BURST", "Stormstrike: +Danno Natura & doppio colpo") end
+                if flameShock and ctx.targetHp >= 30 and not UnitHasDebuffNamed("target", { "Flame Shock", "Folgore del Fuoco" }, true, 1.5) then
                     AddCandidate(flameShock, "DOT", "Flame Shock")
                 end
-                if earthShock then AddCandidate(earthShock, "SHOCK", "Earth Shock") end
+                if earthShock then AddCandidate(earthShock, "SHOCK", "Earth Shock (+danno con Stormstrike)") end
                 if lavaLash then AddCandidate(lavaLash, "OFFHAND", "Lava Lash") end
-                if lightning then AddCandidate(lightning, "NUKE", "Lightning Bolt") end
-            else -- Elemental / Resto solo
-                if flameShock and not UnitHasDebuffNamed("target", { "Flame Shock", "Folgore del Fuoco" }, true, 1.5) then
+                if fireNova then AddCandidate(fireNova, "AOE", "Fire Nova (Totem Fuoco)", { noRangeCheck = true, requireUsable = true }) end
+                -- Only suggest cast-time Lightning Bolt in Enhancement if low level (pre-Stormstrike) or out of shock/melee range
+                if lightning and (not stormstrike or (stormstrike and IsSpellInRangeCompat(stormstrike, "target") == 0)) then
+                    AddCandidate(lightning, "NUKE", "Lightning Bolt")
+                end
+            else -- Elemental (WoW Forever removed Lava Burst -> pure Flame Shock + Chain Lightning + Lightning Bolt Overload)
+                if flameShock and ctx.targetHp >= 30 and not UnitHasDebuffNamed("target", { "Flame Shock", "Folgore del Fuoco" }, true, 1.5) then
                     AddCandidate(flameShock, "DOT", "Flame Shock")
                 end
                 if lavaBurst and UnitHasDebuffNamed("target", { "Flame Shock", "Folgore del Fuoco" }, true) then
                     AddCandidate(lavaBurst, "CRIT", "Lava Burst garantito critico su Flame Shock!")
                 end
-                if chainLight then AddCandidate(chainLight, "BURST", "Chain Lightning") end
+                if chainLight and ctx.powerPct >= 0.30 then AddCandidate(chainLight, "BURST", "Chain Lightning") end
+                if lightning then AddCandidate(lightning, "NUKE", "Lightning Bolt (+80% / Lightning Overload)") end
                 if earthShock then AddCandidate(earthShock, "SHOCK", "Earth Shock") end
-                if lightning then AddCandidate(lightning, "NUKE", "Lightning Bolt") end
+                if fireNova then AddCandidate(fireNova, "AOE", "Fire Nova", { noRangeCheck = true, requireUsable = true }) end
             end
         end
 
     ---------------------------------------------------------------------------
-    -- 10. DEATH KNIGHT ROTATION (Blood, Frost, Unholy)
+    -- 10. DEATH KNIGHT ROTATION (Blood, Frost, Unholy - WotLK+ fallback)
     ---------------------------------------------------------------------------
     elseif cls == "DEATHKNIGHT" then
         local icyTouch     = FindBestSpellInRanks({ 45477, 49896, 49903, 49904, 49909 }, { "Icy Touch", "Tocco Ghiacciato" })
@@ -1884,6 +2276,23 @@ rootFrame:SetScript("OnDragStop", function(self)
     local point, _, relPoint, x, y = self:GetPoint()
     local s = GetSettings()
     s.rotationPos = { point = point, relPoint = relPoint, x = x, y = y }
+end)
+rootFrame:SetScript("OnMouseUp", function(_, btn)
+    if btn == "RightButton" and not IsRotationLocked() and FP.ToggleRotationEditor then
+        FP:ToggleRotationEditor()
+    end
+end)
+rootFrame:SetScript("OnEnter", function(self)
+    if not IsRotationLocked() and GameTooltip then
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText("NexKit Rotation Advisor", ACCENT.r, ACCENT.g, ACCENT.b)
+        GameTooltip:AddLine("Trascina con tasto sinistro per spostare.", 0.9, 0.9, 0.9)
+        GameTooltip:AddLine("Tasto destro per aprire l'Editor Custom.", 0.3, 1.0, 0.6)
+        GameTooltip:Show()
+    end
+end)
+rootFrame:SetScript("OnLeave", function()
+    if GameTooltip then GameTooltip:Hide() end
 end)
 
 -- Main / Primary Action Slot (Large 46x46)
@@ -2129,7 +2538,7 @@ local function UpdateRotationUI()
 
     local uiNow = (GetTime and SafeCall(GetTime)) or 0
     if type(uiNow) == "number" then
-        if first and (first.badge == "SIGILLO" or first.badge == "CROCIATO") then
+        if first and (first.badge == "SIGILLO" or first.badge == "CROCIATO" or first.badge == "UNSEAL") then
             lastRecommendedSealTime = uiNow
             lastRecommendedSealID = first.spellID
         end
@@ -2573,6 +2982,306 @@ function FP:DumpRotationDebug()
             tostring(c.durationObj ~= nil), tostring(c.usable), tostring(c.noMana), tostring(c.inRange)))
     end
 end
+
+BuildDefaultPresetSteps = function(ctx)
+    ctx = ctx or GetPlayerCombatContext()
+    local sp = DetectSpecProfile(ctx)
+    local cls = ctx.classTag
+    local steps = {}
+
+    local function Push(sid, badge, condition, desc)
+        if not sid then return end
+        local sName = GetSpellNameCompat(sid)
+        if not sName or sName == "" then return end
+        steps[#steps + 1] = {
+            spellID   = sid,
+            spellName = sName,
+            badge     = badge or "NEXT",
+            condition = condition or "always",
+            desc      = desc or sName,
+            enabled   = true,
+        }
+    end
+
+    if cls == "PALADIN" then
+        local sealRighteous, sealFury, sealCommand, sealVengeance, sealWisdom, sealCrusader, judgement = ResolvePaladinSealSpells()
+        local holyStrike      = FindBestSpellInRanks({ 680, 10332 }, { "Holy Strike", "Colpo Sacro", "Assalto Sacro" })
+        local holyShield      = FindBestSpellInRanks({ 20925, 20927, 20928, 27179, 48952 }, { "Holy Shield", "Scudo Sacro" })
+        local crusaderStrike  = FindBestSpellInRanks({ 35395 }, { "Crusader Strike", "Assalto del Crociato" })
+        local consecrate      = FindBestSpellInRanks({ 26573, 20116, 20922, 20923, 20924, 27173, 48819 }, { "Consecration", "Consacrazione" })
+        local hammerOfWrath   = FindBestSpellInRanks({ 24275, 24274, 24239, 27180, 48806 }, { "Hammer of Wrath", "Martello dell'Ira" })
+        local exorcism        = FindBestSpellInRanks({ 879, 5614, 5615, 10312, 10313, 10314, 27138, 48801 }, { "Exorcism", "Esorcismo" })
+
+        if sp.isProt then
+            Push(holyShield, "DIFESA", "self_buff_missing", "Holy Shield")
+            Push((ctx.role == "TANK" and sealFury) or sealRighteous or sealFury, "SIGILLO", "no_seal", "Sigillo Principale")
+            Push(judgement, "GIUDIZIO", "always", "Judgement")
+            Push(holyStrike, "STRIKE", "always", "Holy Strike")
+            Push(hammerOfWrath, "ESECUZIONE", "target_hp_lt_20", "Hammer of Wrath")
+            Push(consecrate, "AOE", "mana_gt_25", "Consacrazione")
+            Push(exorcism, "BURST", "demon_undead", "Esorcismo")
+        else
+            local mainSeal = (sp.isRet and sealCommand and ctx.mainSpeed >= 2.9) and sealCommand or (sealRighteous or sealCommand or sealFury)
+            local altSeal = (mainSeal == sealCommand) and (sealRighteous or sealFury) or (sealCommand or sealFury)
+            Push(sealCrusader, "CROCIATO", "opener_crusader", "Opener Crociato")
+            Push(judgement, "GIUDIZIO", "crusader_judge", "Giudica Crociato")
+            Push(mainSeal, "SIGILLO", "no_seal", "Sigillo da Danno")
+            Push(altSeal, "UNSEAL", "unsealed_3_stacks", "Unsealed Wrath (3 Echo)")
+            Push(hammerOfWrath, "ESECUZIONE", "target_hp_lt_20", "Hammer of Wrath")
+            Push(judgement, "GIUDIZIO", "always", "Judgement")
+            Push(holyStrike, "STRIKE", "always", "Holy Strike")
+            Push(crusaderStrike, "STRIKE", "always", "Crusader Strike")
+            Push(exorcism, "PROC", "demon_undead", "Esorcismo")
+            Push(consecrate, "AOE", "mana_gt_25", "Consacrazione")
+        end
+    elseif cls == "WARRIOR" then
+        local battleShout    = FindBestSpellInRanks({ 6673, 5242, 6192, 11549, 11550, 11551, 25289, 2048, 47436 }, { "Battle Shout", "Urlo di Battaglia" })
+        local execute        = FindBestSpellInRanks({ 5308, 20658, 20660, 20661, 20662, 25236, 47471 }, { "Execute", "Esecuzione" })
+        local shieldSlam     = FindBestSpellInRanks({ 23922, 23923, 23924, 23925, 25258, 47488 }, { "Shield Slam", "Colpo di Scudo" })
+        local revenge        = FindBestSpellInRanks({ 6572, 6574, 7379, 11600, 11601, 25288, 57823 }, { "Revenge", "Rivincita" })
+        local shieldBlock    = FindBestSpellInRanks({ 2565 }, { "Shield Block", "Blocco con lo Scudo" })
+        local sunder         = FindBestSpellInRanks({ 7386, 7405, 8380, 11596, 11597, 25225 }, { "Sunder Armor", "Fendi Armatura" })
+        local thunderClap    = FindBestSpellInRanks({ 6343, 8198, 8204, 8205, 11580, 11581, 25264, 47502 }, { "Thunder Clap", "Tuono" })
+        local mortalStrike   = FindBestSpellInRanks({ 12294, 21551, 21552, 21553, 25248, 30330, 47486 }, { "Mortal Strike", "Assalto Mortale" })
+        local spearingStrike = FindBestSpellInRanks({}, { "Spearing Strike", "Colpo Perforante" })
+        local overpower      = FindBestSpellInRanks({ 7384, 7887, 11584, 11585 }, { "Overpower", "Sopraffazione" })
+        local bloodthirst    = FindBestSpellInRanks({ 23881, 23892, 23893, 23894, 25251, 30335 }, { "Bloodthirst", "Sete di Sangue" })
+        local whirlwind      = FindBestSpellInRanks({ 1680 }, { "Whirlwind", "Turbine" })
+        local victoryRush    = FindBestSpellInRanks({ 34428 }, { "Victory Rush", "Frenesia della Vittoria" })
+        local rend           = FindBestSpellInRanks({ 772, 6546, 6547, 6548, 11572, 11573, 11574, 25208, 47465 }, { "Rend", "Lacerazione" })
+        local slam           = FindBestSpellInRanks({ 1464, 8820, 11604, 11605, 25241, 25242, 47475 }, { "Slam", "Contusione" })
+        local heroicStrike   = FindBestSpellInRanks({ 78, 284, 285, 1608, 11564, 11565, 11566, 11567, 25286, 47450 }, { "Heroic Strike", "Assalto Eroico" })
+
+        Push(battleShout, "BUFF", "self_buff_missing")
+        Push(execute, "EXECUTE", "target_hp_lt_20")
+        Push(victoryRush, "PROC", "usable_proc")
+        if sp.isProt then
+            Push(shieldBlock, "DIFESA", "self_buff_missing")
+            Push(shieldSlam, "MINACCIA", "always")
+            Push(revenge, "PROC", "usable_proc")
+            Push(sunder, "SUNDER", "target_debuff_missing")
+            Push(thunderClap, "AOE", "always")
+        elseif sp.isFury then
+            Push(bloodthirst, "BURST", "always")
+            Push(whirlwind, "AOE", "usable_proc")
+            Push(overpower, "PROC", "usable_proc")
+            Push(spearingStrike, "STRIKE", "usable_proc")
+        else
+            Push(overpower, "PROC", "usable_proc")
+            Push(mortalStrike, "BURST", "always")
+            Push(rend, "DOT", "target_debuff_missing")
+            Push(spearingStrike, "STRIKE", "usable_proc")
+            Push(slam, "FILLER", sp.hasSlamTalent and "always" or "usable_proc")
+            Push(whirlwind, "AOE", "usable_proc")
+        end
+        Push(heroicStrike, "RABBIA", "power_gt_50")
+    elseif cls == "MAGE" then
+        local arcaneBlast    = FindBestSpellInRanks({ 30451, 42894, 42896, 42897 }, { "Arcane Blast", "Detonazione Arcana" })
+        local arcaneWrath    = FindBestSpellInRanks({}, { "Arcane Wrath", "Ira Arcana" })
+        local arcaneMissiles = FindBestSpellInRanks({ 5143, 5144, 5145, 8416, 8417, 10211, 10212, 25345, 42846 }, { "Arcane Missiles", "Dardi Arcani" })
+        local pyroblast      = FindBestSpellInRanks({ 11366, 12505, 12522, 12523, 12524, 12525, 12526, 18809, 27132, 33938, 42891 }, { "Pyroblast", "Pirosfera" })
+        local scorch         = FindBestSpellInRanks({ 2948, 8444, 8445, 8446, 10205, 10206, 10207, 27074, 42859 }, { "Scorch", "Bruciatura" })
+        local fireball       = FindBestSpellInRanks({ 133, 143, 145, 3140, 8400, 8401, 8402, 10148, 10149, 10150, 10151, 25306, 42833 }, { "Fireball", "Palla di Fuoco" })
+        local fireBlast      = FindBestSpellInRanks({ 2136, 2137, 2138, 8412, 8413, 10197, 10199, 10200, 27079, 42873 }, { "Fire Blast", "Detonazione di Fuoco" })
+        local iceBarrier     = FindBestSpellInRanks({ 11426, 13031, 13032, 13033, 27134, 43039 }, { "Ice Barrier", "Barriera di Ghiaccio" })
+        local coneOfCold     = FindBestSpellInRanks({ 120, 8492, 10159, 10160, 10161, 27087, 42931 }, { "Cone of Cold", "Cono di Freddo" })
+        local iceLance       = FindBestSpellInRanks({ 30455, 42913, 42914 }, { "Ice Lance", "Lancia di Ghiaccio" })
+        local frostbolt      = FindBestSpellInRanks({ 116, 205, 837, 7322, 8406, 8407, 8408, 10179, 10180, 10181, 25304, 42842 }, { "Frostbolt", "Dardo di Gelo" })
+
+        if sp.isArcane and (arcaneBlast or arcaneWrath) then
+            Push(arcaneBlast, "NUKE", "always")
+            Push(arcaneWrath, "BURST", "always")
+            Push(arcaneMissiles, "PROC", "always")
+            Push(fireBlast, "FINISHER", "target_hp_lt_20")
+        elseif sp.isFire then
+            Push(pyroblast, "PROC", "target_hp_gt_35")
+            Push(scorch, "DEBUFF", "target_debuff_missing")
+            Push(fireBlast, "INSTANT", "always")
+            Push(fireball, "NUKE", "always")
+        else
+            Push(iceBarrier, "BUFF", "self_buff_missing")
+            Push(coneOfCold, "SHATTER", "always")
+            Push(iceLance, "CRIT", "always")
+            Push(frostbolt, "NUKE", "always")
+            Push(fireBlast, "INSTANT", "target_hp_lt_20")
+        end
+    elseif cls == "ROGUE" then
+        local sliceAndDice = FindBestSpellInRanks({ 5171, 6774 }, { "Slice and Dice", "Affettamento" })
+        local deathMark    = FindBestSpellInRanks({}, { "Death Mark", "Marchio della Morte" })
+        local mutilate     = FindBestSpellInRanks({ 1329, 34411, 34412, 34413, 48663, 48666 }, { "Mutilate", "Mutilazione" })
+        local envenom      = FindBestSpellInRanks({ 32645, 32684, 57992, 57993 }, { "Envenom", "Avvelenamento" })
+        local rupture      = FindBestSpellInRanks({ 1943, 8639, 8640, 11273, 11274, 11275, 26867, 48672 }, { "Rupture", "Perforazione" })
+        local eviscerate   = FindBestSpellInRanks({ 2098, 6747, 8623, 8624, 11299, 11300, 11301, 26865, 48668 }, { "Eviscerate", "Sventramento" })
+        local hemorrhage   = FindBestSpellInRanks({ 16511, 17347, 17348, 26864, 48660 }, { "Hemorrhage", "Emorragia" })
+        local shank        = FindBestSpellInRanks({}, { "Shank" })
+        local sinister     = FindBestSpellInRanks({ 1752, 1757, 1758, 1759, 1760, 8621, 11293, 11294, 26861, 48638 }, { "Sinister Strike", "Assalto Funesto" })
+        local riposte      = FindBestSpellInRanks({ 14251 }, { "Riposte", "Risposta" })
+
+        Push(riposte, "PROC", "usable_proc")
+        Push(sliceAndDice, "BUFF", "cp_gte_1")
+        Push(shank, "VENOM", "usable_proc")
+        if sp.isSubtlety then
+            Push(deathMark, "BURST", "cp_gte_4")
+            Push(rupture, "DOT", "cp_gte_4")
+            Push(eviscerate, "FINISHER", "cp_gte_4")
+            Push(hemorrhage, "BUILDER", "always")
+        elseif sp.isAssassination then
+            Push(envenom, "FINISHER", "cp_gte_4")
+            Push(eviscerate, "FINISHER", "cp_gte_4")
+            Push(mutilate, "BUILDER", "always")
+        else
+            Push(eviscerate, "FINISHER", "cp_gte_4")
+            Push(sinister, "BUILDER", "always")
+        end
+    elseif cls == "WARLOCK" then
+        local agony      = FindBestSpellInRanks({ 980, 1014, 6217, 11711, 11712, 11713, 27218, 47864 }, { "Bane of Agony", "Curse of Agony", "Maledizione dell'Agonia", "Anatema dell'Agonia" })
+        local corruption = FindBestSpellInRanks({ 172, 6222, 6223, 7648, 11671, 11672, 25311, 27216, 47813 }, { "Corruption", "Corruzione" })
+        local siphonLife = FindBestSpellInRanks({ 18265, 18879, 18880, 18881, 27264, 30911 }, { "Siphon Life", "Aspirazione Vitale", "Risucchio Vitale" })
+        local immolate   = FindBestSpellInRanks({ 348, 707, 1094, 2941, 11665, 11667, 11668, 27215, 47811 }, { "Immolate", "Immolazione" })
+        local wrack      = FindBestSpellInRanks({}, { "Wrack", "Strazio" })
+        local conflag    = FindBestSpellInRanks({ 17962 }, { "Conflagrate", "Conflagrazione" })
+        local incinerate = FindBestSpellInRanks({ 29722, 32231, 47837, 47838 }, { "Incinerate", "Incenerimento" })
+        local shadowburn = FindBestSpellInRanks({ 17877, 18867, 18868, 18869, 18870, 18871, 27263, 30546, 47827 }, { "Shadowburn", "Bruciatura dell'Ombra" })
+        local shadowbolt = FindBestSpellInRanks({ 686, 695, 705, 1088, 1106, 7641, 11659, 11660, 11661, 25307, 27209, 47809 }, { "Shadow Bolt", "Dardo d'Ombra" })
+        local drainSoul  = FindBestSpellInRanks({ 1120, 8288, 8289, 11675, 27217, 47855 }, { "Drain Soul", "Risucchio d'Anima" })
+
+        Push(drainSoul, "SHARD", "target_hp_lt_20")
+        if sp.isDestro then
+            Push(immolate, "DOT", "target_debuff_missing")
+            Push(conflag, "BURST", "usable_proc")
+            Push(shadowburn, "FINISHER", "target_hp_lt_35")
+            Push(incinerate or shadowbolt, "NUKE", "always")
+        else
+            Push(agony, "DOT", "target_debuff_missing")
+            Push(corruption, "DOT", "target_debuff_missing")
+            Push(siphonLife, "DOT", "target_debuff_missing")
+            Push(wrack, "WRACK", "always")
+            Push(shadowbolt, "NUKE", "always")
+        end
+    elseif cls == "PRIEST" then
+        local swp        = FindBestSpellInRanks({ 589, 594, 970, 992, 2767, 10892, 10893, 10894, 25368, 48125 }, { "Shadow Word: Pain", "Parola d'Ombra: Dolore" })
+        local devPlague  = FindBestSpellInRanks({ 2944, 19276, 19277, 19278, 19279, 19280, 25467, 48300 }, { "Devouring Plague", "Piaga Divoratrice" })
+        local mindBlast  = FindBestSpellInRanks({ 8092, 8102, 8103, 8104, 10945, 10946, 10947, 25375, 48127 }, { "Mind Blast", "Detonazione Mentale" })
+        local swd        = FindBestSpellInRanks({ 32379, 32996, 48158 }, { "Shadow Word: Death", "Parola d'Ombra: Morte" })
+        local mindFlay   = FindBestSpellInRanks({ 15407, 17311, 17312, 17313, 17314, 18807, 25387, 48156 }, { "Mind Flay", "Tortura Mentale" })
+        local holyFire   = FindBestSpellInRanks({ 14914, 15262, 15263, 15264, 15265, 15266, 15267, 25384, 48135 }, { "Holy Fire", "Fuoco Sacro" })
+        local penance    = FindBestSpellInRanks({ 47540, 53005, 53006, 53007 }, { "Penance", "Penitenza" })
+        local smite      = FindBestSpellInRanks({ 585, 591, 598, 984, 1004, 6060, 10933, 10934, 25364, 48123 }, { "Smite", "Punizione" })
+
+        Push(swd, "ESECUZIONE", "target_hp_lt_20")
+        if sp.isShadow or mindFlay then
+            Push(swp, "DOT", "target_debuff_missing")
+            Push(devPlague, "DOT", "target_debuff_missing")
+            Push(mindBlast, "BURST", "always")
+            Push(mindFlay or smite, "CHANNEL", "always")
+        else
+            Push(holyFire, "DOT", "target_debuff_missing")
+            Push(swp, "DOT", "target_debuff_missing")
+            Push(penance, "CHANNEL", "always")
+            Push(smite, "NUKE", "always")
+            Push(mindBlast, "BURST", "always")
+        end
+    elseif cls == "HUNTER" then
+        local summonHawk   = FindBestSpellInRanks({}, { "Summon Hawk", "Evoca Falco" })
+        local mark         = FindBestSpellInRanks({ 1130, 14323, 14324, 14325, 53338 }, { "Hunter's Mark", "Marchio del Cacciatore" })
+        local sting        = FindBestSpellInRanks({ 1978, 13549, 13550, 13551, 13552, 13553, 13554, 13555, 25295, 27016, 49001 }, { "Serpent Sting", "Morso del Serpente" })
+        local sniperShot   = FindBestSpellInRanks({}, { "Sniper Shot", "Tiro da Cecchino" })
+        local aimed        = FindBestSpellInRanks({ 19434, 20900, 20901, 20902, 20903, 20904, 27065, 49050 }, { "Aimed Shot", "Tiro Mirato" })
+        local multi        = FindBestSpellInRanks({ 2643, 14288, 14289, 14290, 25294, 27021, 49048 }, { "Multi-Shot", "Tiro Multiplo" })
+        local arcane       = FindBestSpellInRanks({ 3044, 14281, 14282, 14283, 14284, 14285, 14286, 14287, 27019, 49045 }, { "Arcane Shot", "Tiro Arcano" })
+        local striderKick  = FindBestSpellInRanks({}, { "Strider Kick" })
+        local mongooseBite = FindBestSpellInRanks({ 1495, 14269, 14270, 14271, 36916, 53339 }, { "Mongoose Bite", "Morso della Mangusta" })
+        local raptorStrike = FindBestSpellInRanks({ 2973, 14260, 14261, 14262, 14263, 14264, 14265, 14266, 27014, 48996 }, { "Raptor Strike", "Assalto del Rapace" })
+
+        Push(mark, "MARK", "target_debuff_missing")
+        Push(sting, "DOT", "target_debuff_missing")
+        Push(summonHawk, "HAWK", "always")
+        if sp.isSurvival then
+            Push(mongooseBite, "MELEE", "usable_proc")
+            Push(raptorStrike, "MELEE", "always")
+            Push(striderKick, "MELEE", "always")
+        end
+        Push(sniperShot, "BURST", "always")
+        Push(aimed, "BURST", "always")
+        Push(multi, "BURST", "always")
+        Push(arcane, "INSTANT", "always")
+    elseif cls == "DRUID" then
+        local faerieFire    = FindBestSpellInRanks({ 770, 778, 9749, 9907, 16857, 17390, 17391, 17392, 26993 }, { "Faerie Fire", "Faerie Fire (Feral)", "Fuoco Fatato" })
+        local primalBite    = FindBestSpellInRanks({}, { "Primal Bite", "Morso Primordiale" })
+        local lacerate      = FindBestSpellInRanks({ 33745, 48567, 48568 }, { "Lacerate", "Lacerazione" })
+        local swipe         = FindBestSpellInRanks({ 779, 780, 769, 9754, 9908, 26997, 48562 }, { "Swipe", "Swipe (Bear)", "Spazzata" })
+        local maul          = FindBestSpellInRanks({ 6807, 6808, 6809, 6810, 9745, 9880, 9881, 26996, 48480 }, { "Maul", "Zampata" })
+        local shiftingPower = FindBestSpellInRanks({}, { "Shifting Power", "Potere Mutevole", "Potere Trasformante" })
+        local rake          = FindBestSpellInRanks({ 1822, 1823, 1824, 9904, 27003, 48574 }, { "Rake", "Graffio" })
+        local rip           = FindBestSpellInRanks({ 1079, 9492, 9493, 9752, 9894, 9896, 27008, 49800 }, { "Rip", "Squarcio" })
+        local ferocious     = FindBestSpellInRanks({ 22568, 22827, 22828, 22829, 31018, 24248, 48577 }, { "Ferocious Bite", "Morso Feroce" })
+        local claw          = FindBestSpellInRanks({ 1082, 3029, 5201, 9849, 9850, 27000, 48570 }, { "Claw", "Artiglio" })
+        local insectSwarm   = FindBestSpellInRanks({ 5570, 24974, 24975, 24976, 24977, 27013, 48468 }, { "Insect Swarm", "Sciame d'Insetti" })
+        local moonfire      = FindBestSpellInRanks({ 8921, 8924, 8925, 8926, 8927, 8928, 8929, 9833, 9834, 9835, 26988, 48463 }, { "Moonfire", "Fuoco Lunare" })
+        local wrath         = FindBestSpellInRanks({ 5176, 5177, 5178, 5179, 5180, 6780, 8905, 9912, 26985, 48461 }, { "Wrath", "Ira" })
+        local starfire      = FindBestSpellInRanks({ 2912, 8949, 8950, 8951, 9875, 9876, 25298, 26986, 48465 }, { "Starfire", "Fuoco Stellare" })
+
+        if ctx.powerType == 1 then
+            Push(primalBite, "THREAT", "always")
+            Push(faerieFire, "DEBUFF", "target_debuff_missing")
+            Push(lacerate, "DOT", "target_debuff_missing")
+            Push(swipe, "AOE", "always")
+            Push(maul, "RAGE", "power_gt_50")
+        elseif sp.isFeral then
+            Push(shiftingPower, "ENERGY", "always")
+            Push(faerieFire, "DEBUFF", "target_debuff_missing")
+            Push(rake, "DOT", "target_debuff_missing")
+            Push(rip, "FINISHER", "cp_gte_4")
+            Push(ferocious, "FINISHER", "cp_gte_4")
+            Push(primalBite or claw, "BUILDER", "always")
+        else
+            Push(insectSwarm, "DOT", "target_debuff_missing")
+            Push(moonfire, "DOT", "target_debuff_missing")
+            Push(wrath, "NUKE", "always")
+            Push(starfire, "ECLIPSE", "always")
+        end
+    elseif cls == "SHAMAN" then
+        local lightShield = FindBestSpellInRanks({ 324, 325, 905, 945, 8134, 10431, 10432, 25469, 25472, 49281 }, { "Lightning Shield", "Scudo di Fulmini" })
+        local flameShock  = FindBestSpellInRanks({ 8050, 8052, 8053, 10447, 10448, 29228, 25457, 49233 }, { "Flame Shock", "Folgore del Fuoco" })
+        local earthShock  = FindBestSpellInRanks({ 8042, 8044, 8045, 8046, 10412, 10413, 10414, 25454, 49231 }, { "Earth Shock", "Folgore della Terra" })
+        local fireNova    = FindBestSpellInRanks({ 1535, 8498, 8499, 11314, 11315, 25546, 25547, 61649, 61657 }, { "Fire Nova", "Nova di Fuoco", "Esplosione di Fuoco" })
+        local chainLight  = FindBestSpellInRanks({ 421, 930, 2860, 10605, 25442, 49271 }, { "Chain Lightning", "Catena di Fulmini" })
+        local lightning   = FindBestSpellInRanks({ 403, 529, 548, 915, 943, 6041, 10391, 10392, 25449, 49238 }, { "Lightning Bolt", "Dardo Fulminante" })
+        local stormstrike = FindBestSpellInRanks({ 17364 }, { "Stormstrike", "Assalto della Tempesta" })
+
+        Push(lightShield, "BUFF", "self_buff_missing")
+        if sp.isEnhancement then
+            Push(stormstrike, "BURST", "always")
+            Push(flameShock, "DOT", "target_debuff_missing")
+            Push(earthShock, "SHOCK", "always")
+            Push(fireNova, "AOE", "usable_proc")
+        else
+            Push(flameShock, "DOT", "target_debuff_missing")
+            Push(chainLight, "BURST", "mana_gt_25")
+            Push(lightning, "NUKE", "always")
+            Push(earthShock, "SHOCK", "always")
+        end
+    end
+
+    return steps
+end
+
+FP._Rot = {
+    ACCENT                 = ACCENT,
+    ROTATION_CONDITIONS    = ROTATION_CONDITIONS,
+    GetSettings            = GetSettings,
+    GetPlayerCombatContext = GetPlayerCombatContext,
+    GetCustomRotationsDB   = GetCustomRotationsDB,
+    GetSpecProfileKey      = GetSpecProfileKey,
+    GetSpecDisplayName     = GetSpecDisplayName,
+    BuildDefaultPresetSteps = BuildDefaultPresetSteps,
+    BuildRotation          = BuildRotation,
+    ResolveStepSpellID     = ResolveStepSpellID,
+    GetKnownActiveSpells   = GetKnownActiveSpells,
+    GetSpellNameCompat     = GetSpellNameCompat,
+    GetSpellTextureCompat  = GetSpellTextureCompat,
+    UpdateUI               = UpdateRotationUI,
+}
 
 SLASH_NKROTDEBUG1 = "/nkrotdebug"
 SlashCmdList["NKROTDEBUG"] = function()
