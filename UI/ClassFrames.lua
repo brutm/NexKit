@@ -1108,6 +1108,8 @@ local function RememberUnitIdentity(unit, guid, name)
     end
 end
 
+local GRID_UNITS = { "player", "party1", "party2", "party3", "party4" }
+
 local function ClearUnitSlotMetadata(unit)
     if unit and knownAuraMetaByUnit[unit] then
         knownAuraMetaByUnit[unit] = nil
@@ -1968,7 +1970,6 @@ local function IsGridPartyEnabled()
     return IsClassFeaturesEnabled() and GetSettings().useGridPartyFrames ~= false
 end
 
-local GRID_UNITS = { "player", "party1", "party2", "party3", "party4" }
 local gridMembers = {}
 local gridContainer = CreateFrame("Frame", "NexusKitPartyGrid", UIParent)
 gridContainer:SetSize(114, 240)
@@ -3882,6 +3883,144 @@ function FP:BuildPartyAuraDebugLines(tag)
             AppendUnitDebugLines(lines, u, btn)
         end
     end
+
+    -- Probe all available Midnight / 1.60.1 aura APIs & Blizzard untainted UI frames
+    local function ListTableKeys(tbl)
+        if type(tbl) ~= "table" then return "none" end
+        local keys = {}
+        for k in pairs(tbl) do
+            keys[#keys + 1] = tostring(k)
+        end
+        table.sort(keys)
+        return table.concat(keys, ",")
+    end
+    lines[#lines + 1] = "API_KEYS C_UnitAuras=[" .. ListTableKeys(C_UnitAuras) .. "]"
+    lines[#lines + 1] = "API_KEYS C_Secrets=[" .. ListTableKeys(C_Secrets) .. "] C_CooldownViewer=[" .. ListTableKeys(C_CooldownViewer) .. "]"
+
+    local function ProbeCall(label, fn, ...)
+        if type(fn) ~= "function" then return label .. "=noFn" end
+        local ok, r1, r2 = pcall(fn, ...)
+        if not ok then
+            return string.format("%s=ERR(%s)", label, tostring(r1):gsub("[\r\n]+", " "):sub(1, 55))
+        end
+        if type(r1) == "table" then
+            local okL, len = pcall(function() return #r1 end)
+            local firstType = nil
+            local okN, k1 = pcall(next, r1)
+            if okN then firstType = k1 end
+            local sub = ""
+            if okL and type(len) == "number" and len > 0 and type(r1[1]) == "table" then
+                local okI, ic = pcall(function() return r1[1].icon end)
+                local okId, idv = pcall(function() return r1[1].auraInstanceID end)
+                local okNm, nm = pcall(function() return r1[1].name end)
+                sub = string.format(",1=[ic=%s,id=%s,nm=%s]",
+                    okI and DebugRaw(ic) or "ERR",
+                    okId and DebugRaw(idv) or "ERR",
+                    okNm and DebugRaw(nm) or "ERR")
+            end
+            return string.format("%s=tbl(n=%s,k=%s%s)", label, okL and tostring(len) or "?", DebugRaw(firstType), sub)
+        end
+        return string.format("%s=OK(%s,%s)", label, DebugRaw(r1), DebugRaw(r2))
+    end
+
+    -- Grab a known instanceId & spellId cached in knownAuraMetaByUnit (or hard fallback 19852 Wisdom / 976 ShadowProt)
+    local testPlrInst, testP1Inst = nil, nil
+    for k, metaTbl in pairs(knownAuraMetaByUnit) do
+        if type(metaTbl) == "table" then
+            for instId, entry in pairs(metaTbl) do
+                if type(entry) == "table" and not entry.ignored then
+                    if k == lastGuidByUnit["player"] or k == "player" then
+                        testPlrInst = testPlrInst or instId
+                    elseif k == lastGuidByUnit["party1"] or k == "party1" then
+                        testP1Inst = testP1Inst or instId
+                    end
+                end
+            end
+        end
+    end
+
+    if C_UnitAuras then
+        lines[#lines + 1] = "PROBE_UA_PLR: " .. table.concat({
+            ProbeCall("GetUnitAuras", C_UnitAuras.GetUnitAuras, "player", "HELPFUL"),
+            ProbeCall("GetUnitAuraInstanceIDs", C_UnitAuras.GetUnitAuraInstanceIDs, "player", "HELPFUL"),
+            ProbeCall("GetByInst", C_UnitAuras.GetAuraDataByAuraInstanceID, "player", testPlrInst or 1),
+            ProbeCall("GetPlrBySp(19852)", C_UnitAuras.GetPlayerAuraBySpellID, 19852),
+            ProbeCall("GetUnitBySp(19852)", C_UnitAuras.GetUnitAuraBySpellID, "player", 19852),
+            ProbeCall("GetBuffByIdx", C_UnitAuras.GetBuffDataByIndex, "player", 1),
+            ProbeCall("GetDebByIdx", C_UnitAuras.GetDebuffDataByIndex, "player", 1),
+            ProbeCall("FiltOutInst", C_UnitAuras.IsAuraFilteredOutByInstanceID, "player", testPlrInst or 1, "HELPFUL"),
+            ProbeCall("GetAuraDur", C_UnitAuras.GetAuraDuration, "player", testPlrInst or 1),
+        }, " | ")
+        lines[#lines + 1] = "PROBE_UA_P1: " .. table.concat({
+            ProbeCall("GetUnitAuras", C_UnitAuras.GetUnitAuras, "party1", "HELPFUL"),
+            ProbeCall("GetUnitAuraInstanceIDs", C_UnitAuras.GetUnitAuraInstanceIDs, "party1", "HELPFUL"),
+            ProbeCall("GetByInst", C_UnitAuras.GetAuraDataByAuraInstanceID, "party1", testP1Inst or 1),
+            ProbeCall("GetUnitBySp(19852)", C_UnitAuras.GetUnitAuraBySpellID, "party1", 19852),
+            ProbeCall("FiltOutInst", C_UnitAuras.IsAuraFilteredOutByInstanceID, "party1", testP1Inst or 1, "HELPFUL"),
+            ProbeCall("GetAuraDur", C_UnitAuras.GetAuraDuration, "party1", testP1Inst or 1),
+        }, " | ")
+    end
+    if C_Secrets then
+        lines[#lines + 1] = "PROBE_SEC: " .. table.concat({
+            ProbeCall("IdxSec(p,1)", C_Secrets.ShouldUnitAuraIndexBeSecret, "player", 1),
+            ProbeCall("InstSec(p)", C_Secrets.ShouldUnitAuraInstanceBeSecret, "player", testPlrInst or 1),
+            ProbeCall("SpSec(19852)", C_Secrets.ShouldSpellAuraBeSecret, 19852),
+            ProbeCall("UnitAurasSec", C_Secrets.ShouldUnitAurasBeSecret, "player"),
+        }, " | ")
+    end
+    if C_TooltipInfo then
+        lines[#lines + 1] = "PROBE_TT: " .. table.concat({
+            ProbeCall("TTBuff", C_TooltipInfo.GetUnitBuff, "player", 1),
+            ProbeCall("TTAura", C_TooltipInfo.GetUnitAura, "player", 1, "HELPFUL"),
+        }, " | ")
+    end
+
+    local function DescribeBlizzFrame(name)
+        local obj = _G[name]
+        if not obj then return name .. "=nil" end
+        local okSh, sh = pcall(function() return obj.IsShown and obj:IsShown() end)
+        local extra = ""
+        local function CountArr(fld)
+            local t = obj[fld]
+            if type(t) ~= "table" then return nil end
+            local vis = 0
+            for _, cf in ipairs(t) do
+                local okV, v = pcall(function() return cf and cf.IsShown and cf:IsShown() end)
+                if okV and v then vis = vis + 1 end
+            end
+            return fld .. "=" .. tostring(#t) .. "(vis=" .. tostring(vis) .. ")"
+        end
+        local parts = {}
+        for _, fld in ipairs({ "buffFrames", "debuffFrames", "dispelDebuffFrames", "auraFrames", "memberUnitFrames" }) do
+            local c = CountArr(fld)
+            if c then parts[#parts + 1] = c end
+        end
+        if obj.AuraFramePool and obj.AuraFramePool.GetNumActive then
+            local okN, nAct = pcall(obj.AuraFramePool.GetNumActive, obj.AuraFramePool)
+            parts[#parts + 1] = "pool=" .. (okN and tostring(nAct) or "ERR")
+        end
+        if obj.AuraContainer then
+            local okC, nc = pcall(function() return obj.AuraContainer:GetNumChildren() end)
+            parts[#parts + 1] = "auraContCh=" .. (okC and tostring(nc) or "ERR")
+        end
+        if #parts > 0 then extra = "{" .. table.concat(parts, ",") .. "}" end
+        return string.format("%s(sh=%s)%s", name, okSh and tostring(sh and true or false) or "ERR", extra)
+    end
+    lines[#lines + 1] = "BLIZZ_FRAMES: " .. table.concat({
+        DescribeBlizzFrame("PartyFrame"),
+        DescribeBlizzFrame("PartyMemberFrame1"),
+        DescribeBlizzFrame("CompactPartyFrame"),
+        DescribeBlizzFrame("CompactPartyFrameMember1"),
+        DescribeBlizzFrame("CompactRaidFrameContainer"),
+        DescribeBlizzFrame("CompactRaidFrame1"),
+        DescribeBlizzFrame("BuffFrame"),
+        DescribeBlizzFrame("DebuffFrame"),
+        DescribeBlizzFrame("BuffIconCooldownViewer"),
+    }, " | ")
+    lines[#lines + 1] = string.format("BLIZZ_FN: CUF_UpdAuras=%s AuraUtil=%s SecAuraHdr=%s",
+        tostring(type(_G.CompactUnitFrame_UpdateAuras)),
+        tostring(type(_G.AuraUtil)),
+        tostring((C_XMLUtil and C_XMLUtil.GetTemplateInfo and C_XMLUtil.GetTemplateInfo("SecureAuraHeaderTemplate") ~= nil) or false))
     return lines
 end
 
