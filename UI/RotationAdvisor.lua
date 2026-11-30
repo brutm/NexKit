@@ -2323,14 +2323,54 @@ if mainCooldown.SetSwipeColor then mainCooldown:SetSwipeColor(0, 0, 0, 0.72) end
 if mainCooldown.SetHideCountdownNumbers then mainCooldown:SetHideCountdownNumbers(true) end
 mainSlot.cooldown = mainCooldown
 
+local function CreateKeybindCap(overlayFrame, slotFrame, fontSize, minW, capH, offX, offY, textColor, borderColor)
+    local cap = CreateFrame("Frame", nil, overlayFrame, "BackdropTemplate")
+    cap:SetPoint("TOPRIGHT", slotFrame, "TOPRIGHT", offX, offY)
+    cap:SetSize(minW, capH)
+    cap:EnableMouse(false)
+    cap:SetFrameLevel(overlayFrame:GetFrameLevel() + 4)
+    cap:SetBackdrop({
+        bgFile   = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        tile = false, tileSize = 8, edgeSize = 1,
+        insets = { left = 1, right = 1, top = 1, bottom = 1 },
+    })
+    cap:SetBackdropColor(0.03, 0.04, 0.07, 0.94)
+    cap:SetBackdropBorderColor(borderColor[1], borderColor[2], borderColor[3], 0.95)
+    cap._minW = minW
+    cap._capH = capH
+
+    local fs = cap:CreateFontString(nil, "OVERLAY", "GameFontHighlightOutline")
+    fs:SetPoint("CENTER", cap, "CENTER", 0, 0)
+    local fPath = fs:GetFont()
+    if fPath then
+        fs:SetFont(fPath, fontSize, "THICKOUTLINE")
+    end
+    fs:SetTextColor(textColor[1], textColor[2], textColor[3], 1.0)
+    cap.text = fs
+    cap:Hide()
+    return cap, fs
+end
+
+local function UpdateKeybindCap(cap, key)
+    if key and key ~= "" then
+        cap.text:SetText(key)
+        local w = math.max(cap._minW, math.ceil((cap.text:GetStringWidth() or 10) + 10))
+        cap:SetSize(w, cap._capH)
+        cap:Show()
+    else
+        cap.text:SetText("")
+        cap:Hide()
+    end
+end
+
 local mainTextOverlay = CreateFrame("Frame", nil, mainSlot)
 mainTextOverlay:SetAllPoints(mainSlot)
 mainTextOverlay:SetFrameLevel(mainCooldown:GetFrameLevel() + 8)
 
-local mainKeybind = mainTextOverlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
-mainKeybind:SetPoint("TOPRIGHT", mainTextOverlay, "TOPRIGHT", -3, -3)
-mainKeybind:SetTextColor(1.0, 1.0, 1.0, 1.0)
+local mainKeyCap, mainKeybind = CreateKeybindCap(mainTextOverlay, mainSlot, 15, 22, 20, 4, 4, { 1.0, 0.95, 0.35 }, { 1.0, 0.85, 0.15 })
 mainSlot.keybind = mainKeybind
+mainSlot.keyCap = mainKeyCap
 
 local mainTimerText = mainTextOverlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
 mainTimerText:SetPoint("CENTER", mainTextOverlay, "CENTER", 0, 0)
@@ -2378,10 +2418,9 @@ local queueTextOverlay = CreateFrame("Frame", nil, queueSlot)
 queueTextOverlay:SetAllPoints(queueSlot)
 queueTextOverlay:SetFrameLevel(queueCooldown:GetFrameLevel() + 8)
 
-local queueKeybind = queueTextOverlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
-queueKeybind:SetPoint("TOPRIGHT", queueTextOverlay, "TOPRIGHT", -2, -2)
-queueKeybind:SetTextColor(0.9, 0.9, 0.9, 1.0)
+local queueKeyCap, queueKeybind = CreateKeybindCap(queueTextOverlay, queueSlot, 11, 16, 15, 3, 3, { 0.95, 0.95, 0.95 }, { 0.55, 0.58, 0.65 })
 queueSlot.keybind = queueKeybind
+queueSlot.keyCap = queueKeyCap
 
 local queueTimerText = queueTextOverlay:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmallOutline")
 queueTimerText:SetPoint("CENTER", queueTextOverlay, "CENTER", 0, 0)
@@ -2566,12 +2605,7 @@ local function UpdateRotationUI()
         mainIcon:Show()
         mainBadge:SetText(first.badge or "")
 
-        if first.keybind and first.keybind ~= "" then
-            mainKeybind:SetText(first.keybind)
-            mainKeybind:Show()
-        else
-            mainKeybind:Hide()
-        end
+        UpdateKeybindCap(mainKeyCap, first.keybind)
 
         -- Cooldown / Waiting Timer indicator (always show timer if waiting on cooldown!)
         ApplyCooldownOrStateVisual(mainIcon, mainCooldown, mainTimerText, mainSlot, first, false)
@@ -2584,7 +2618,7 @@ local function UpdateRotationUI()
         mainIcon:SetVertexColor(0.9, 0.9, 0.9)
         mainSlot:SetBackdropBorderColor(1.0, 0.82, 0.0, 0.9)
         mainBadge:SetText("")
-        mainKeybind:Hide()
+        UpdateKeybindCap(mainKeyCap, nil)
         mainCooldown:Clear()
         mainTimerText:SetText("")
         mainTimerText:Hide()
@@ -2612,12 +2646,7 @@ local function UpdateRotationUI()
             rootFrame:SetWidth(96)
         end
         queueIcon:SetTexture(second.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
-        if second.keybind and second.keybind ~= "" then
-            queueKeybind:SetText(second.keybind)
-            queueKeybind:Show()
-        else
-            queueKeybind:Hide()
-        end
+        UpdateKeybindCap(queueKeyCap, second.keybind)
         ApplyCooldownOrStateVisual(queueIcon, queueCooldown, queueTimerText, queueSlot, second, true)
     else
         if lastUiQueueMode ~= false then

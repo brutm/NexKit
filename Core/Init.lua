@@ -513,7 +513,9 @@ local function ScanActionBarForSpell(spellID)
             if actionName and GetBindingKey then
                 local key = SafeCall(GetBindingKey, actionName)
                 if IsSafeStr(key) then
-                    key = key:gsub("CTRL%-", "C-"):gsub("ALT%-", "A-"):gsub("SHIFT%-", "S-"):gsub("BUTTON", "M")
+                    key = key:gsub("CTRL%-", "C-"):gsub("ALT%-", "A-"):gsub("SHIFT%-", "S-")
+                        :gsub("NUMPADPLUS", "N+"):gsub("NUMPADMINUS", "N-"):gsub("NUMPAD", "N")
+                        :gsub("MOUSEWHEELUP", "MWU"):gsub("MOUSEWHEELDOWN", "MWD"):gsub("BUTTON", "M")
                     keybindCache[spellID] = key
                     actionSlotCache[spellID] = slot
                     return key, slot
