@@ -3951,13 +3951,13 @@ function FP:BuildPartyAuraDebugLines(tag)
             ProbeCall("FiltOutInst", C_UnitAuras.IsAuraFilteredOutByInstanceID, "player", testPlrInst or 1, "HELPFUL"),
             ProbeCall("GetAuraDur", C_UnitAuras.GetAuraDuration, "player", testPlrInst or 1),
         }, " | ")
-        lines[#lines + 1] = "PROBE_UA_P1: " .. table.concat({
-            ProbeCall("GetUnitAuras", C_UnitAuras.GetUnitAuras, "party1", "HELPFUL"),
-            ProbeCall("GetUnitAuraInstanceIDs", C_UnitAuras.GetUnitAuraInstanceIDs, "party1", "HELPFUL"),
-            ProbeCall("GetByInst", C_UnitAuras.GetAuraDataByAuraInstanceID, "party1", testP1Inst or 1),
-            ProbeCall("GetUnitBySp(19852)", C_UnitAuras.GetUnitAuraBySpellID, "party1", 19852),
-            ProbeCall("FiltOutInst", C_UnitAuras.IsAuraFilteredOutByInstanceID, "party1", testP1Inst or 1, "HELPFUL"),
-            ProbeCall("GetAuraDur", C_UnitAuras.GetAuraDuration, "party1", testP1Inst or 1),
+        lines[#lines + 1] = "PROBE_UA_EXTRA: " .. table.concat({
+            ProbeCall("BySpName(Wis)", C_UnitAuras.GetAuraDataBySpellName, "player", "Blessing of Wisdom", "HELPFUL"),
+            ProbeCall("GrpVisAlerts", C_UnitAuras.GetGroupBuffVisualAlerts),
+            ProbeCall("HiddenGrp", C_UnitAuras.GetHiddenGroupBuffs),
+            ProbeCall("CooldownAura(19852)", C_UnitAuras.GetCooldownAuraBySpellID, 19852),
+            C_CooldownViewer and ProbeCall("CVAvail", C_CooldownViewer.IsCooldownViewerAvailable) or "CV=nil",
+            C_CooldownViewer and ProbeCall("CVGrpItems", C_CooldownViewer.GetGroupBuffItems) or "",
         }, " | ")
     end
     if C_Secrets then
@@ -3975,52 +3975,122 @@ function FP:BuildPartyAuraDebugLines(tag)
         }, " | ")
     end
 
-    local function DescribeBlizzFrame(name)
-        local obj = _G[name]
-        if not obj then return name .. "=nil" end
-        local okSh, sh = pcall(function() return obj.IsShown and obj:IsShown() end)
-        local extra = ""
-        local function CountArr(fld)
-            local t = obj[fld]
-            if type(t) ~= "table" then return nil end
-            local vis = 0
-            for _, cf in ipairs(t) do
-                local okV, v = pcall(function() return cf and cf.IsShown and cf:IsShown() end)
-                if okV and v then vis = vis + 1 end
-            end
-            return fld .. "=" .. tostring(#t) .. "(vis=" .. tostring(vis) .. ")"
-        end
-        local parts = {}
-        for _, fld in ipairs({ "buffFrames", "debuffFrames", "dispelDebuffFrames", "auraFrames", "memberUnitFrames" }) do
-            local c = CountArr(fld)
-            if c then parts[#parts + 1] = c end
-        end
-        if obj.AuraFramePool and obj.AuraFramePool.GetNumActive then
-            local okN, nAct = pcall(obj.AuraFramePool.GetNumActive, obj.AuraFramePool)
-            parts[#parts + 1] = "pool=" .. (okN and tostring(nAct) or "ERR")
-        end
-        if obj.AuraContainer then
-            local okC, nc = pcall(function() return obj.AuraContainer:GetNumChildren() end)
-            parts[#parts + 1] = "auraContCh=" .. (okC and tostring(nc) or "ERR")
-        end
-        if #parts > 0 then extra = "{" .. table.concat(parts, ",") .. "}" end
-        return string.format("%s(sh=%s)%s", name, okSh and tostring(sh and true or false) or "ERR", extra)
+    local function InspectAuraChildFrame(cf)
+        if not cf then return "nil" end
+        local okSh, sh = pcall(function() return cf.IsShown and cf:IsShown() end)
+        local okIc, ic = pcall(function()
+            local t = cf.Icon or cf.icon
+            return t and t.GetTexture and t:GetTexture()
+        end)
+        local okId, aid = pcall(function() return cf.auraInstanceID end)
+        local okSp, sp = pcall(function()
+            return cf.spellID or cf.spellId or (cf.buttonInfo and cf.buttonInfo.spellId) or (cf.auraInfo and cf.auraInfo.spellId)
+        end)
+        local okCd, cdS, cdD = pcall(function()
+            local c = cf.Cooldown or cf.cooldown
+            if c and c.GetCooldownTimes then return c:GetCooldownTimes() end
+        end)
+        local okDis, dis = pcall(function()
+            return (cf.buttonInfo and cf.buttonInfo.dispelName) or (cf.auraInfo and cf.auraInfo.dispelName) or cf.dispelType
+        end)
+        return string.format("sh=%s,ic=%s,id=%s,sp=%s,dis=%s,cd=(%s,%s)",
+            okSh and DebugRaw(sh) or "ERR",
+            okIc and DebugRaw(ic) or "ERR",
+            okId and DebugRaw(aid) or "ERR",
+            okSp and DebugRaw(sp) or "ERR",
+            okDis and DebugRaw(dis) or "ERR",
+            okCd and DebugRaw(cdS) or "ERR",
+            okCd and DebugRaw(cdD) or "ERR")
     end
-    lines[#lines + 1] = "BLIZZ_FRAMES: " .. table.concat({
-        DescribeBlizzFrame("PartyFrame"),
-        DescribeBlizzFrame("PartyMemberFrame1"),
-        DescribeBlizzFrame("CompactPartyFrame"),
-        DescribeBlizzFrame("CompactPartyFrameMember1"),
-        DescribeBlizzFrame("CompactRaidFrameContainer"),
-        DescribeBlizzFrame("CompactRaidFrame1"),
-        DescribeBlizzFrame("BuffFrame"),
-        DescribeBlizzFrame("DebuffFrame"),
-        DescribeBlizzFrame("BuffIconCooldownViewer"),
-    }, " | ")
-    lines[#lines + 1] = string.format("BLIZZ_FN: CUF_UpdAuras=%s AuraUtil=%s SecAuraHdr=%s",
-        tostring(type(_G.CompactUnitFrame_UpdateAuras)),
-        tostring(type(_G.AuraUtil)),
-        tostring((C_XMLUtil and C_XMLUtil.GetTemplateInfo and C_XMLUtil.GetTemplateInfo("SecureAuraHeaderTemplate") ~= nil) or false))
+
+    local function InspectUnitFrameDetail(tagName, uf)
+        if not uf then return tagName .. "=nil" end
+        local okU, uVal = pcall(function() return uf.displayedUnit or uf.unit end)
+        local okSh, sh = pcall(function() return uf.IsShown and uf:IsShown() end)
+        local auraKeys = {}
+        local okK = pcall(function()
+            for k in pairs(uf) do
+                if type(k) == "string" and (k:lower():find("aura") or k:lower():find("buff") or k:lower():find("debuff") or k:lower():find("dispel")) then
+                    auraKeys[#auraKeys + 1] = k
+                end
+            end
+        end)
+        table.sort(auraKeys)
+        local samples = {}
+        for _, fld in ipairs({ "buffFrames", "debuffFrames", "dispelDebuffFrames", "auraFrames" }) do
+            local arr = uf[fld]
+            if type(arr) == "table" and #arr > 0 then
+                local vis = 0
+                local firstTxt = nil
+                for _, item in ipairs(arr) do
+                    local okV, v = pcall(function() return item and item.IsShown and item:IsShown() end)
+                    if okV and v == true then
+                        vis = vis + 1
+                        if not firstTxt then firstTxt = InspectAuraChildFrame(item) end
+                    end
+                end
+                samples[#samples + 1] = string.format("%s=%d(vis=%d)[%s]", fld, #arr, vis, firstTxt or "-")
+            end
+        end
+        for _, poolFld in ipairs({ "AuraFramePool", "buffFramePool", "debuffFramePool" }) do
+            local p = uf[poolFld]
+            if p and p.EnumerateActive then
+                local act = {}
+                pcall(function()
+                    for item in p:EnumerateActive() do
+                        if #act < 2 then act[#act + 1] = InspectAuraChildFrame(item) end
+                    end
+                end)
+                local okN, nAct = pcall(p.GetNumActive, p)
+                samples[#samples + 1] = string.format("%s=%s[%s]", poolFld, okN and tostring(nAct) or "?", table.concat(act, "; "))
+            end
+        end
+        return string.format("%s(u=%s,sh=%s) keys=[%s] data={%s}",
+            tagName, okU and DebugRaw(uVal) or "ERR", okSh and DebugRaw(sh) or "ERR",
+            table.concat(auraKeys, ","), table.concat(samples, " "))
+    end
+
+    lines[#lines + 1] = "BLIZZ_CUF_1: " .. InspectUnitFrameDetail("CPF1", _G["CompactPartyFrameMember1"])
+    lines[#lines + 1] = "BLIZZ_CUF_2: " .. InspectUnitFrameDetail("CPF2", _G["CompactPartyFrameMember2"])
+
+    if _G["PartyFrame"] then
+        local pf = _G["PartyFrame"]
+        local pfKeys = {}
+        pcall(function()
+            for k in pairs(pf) do
+                if type(k) == "string" and (k:lower():find("member") or k:lower():find("pool") or k:lower():find("party") or k:lower():find("aura")) then
+                    pfKeys[#pfKeys + 1] = k
+                end
+            end
+        end)
+        table.sort(pfKeys)
+        lines[#lines + 1] = "BLIZZ_PARTYFRAME keys=[" .. table.concat(pfKeys, ",") .. "]"
+        if pf.PartyMemberFramePool and pf.PartyMemberFramePool.EnumerateActive then
+            local pIdx = 0
+            pcall(function()
+                for mf in pf.PartyMemberFramePool:EnumerateActive() do
+                    pIdx = pIdx + 1
+                    if pIdx <= 2 then
+                        lines[#lines + 1] = "BLIZZ_PMF#" .. pIdx .. ": " .. InspectUnitFrameDetail("PMF" .. pIdx, mf)
+                    end
+                end
+            end)
+        end
+    end
+
+    for _, bfName in ipairs({ "BuffFrame", "DebuffFrame" }) do
+        local bf = _G[bfName]
+        if bf and type(bf.auraFrames) == "table" then
+            local visList = {}
+            for idx, af in ipairs(bf.auraFrames) do
+                local okV, v = pcall(function() return af and af.IsShown and af:IsShown() end)
+                if okV and v == true and #visList < 4 then
+                    visList[#visList + 1] = "#" .. idx .. "(" .. InspectAuraChildFrame(af) .. ")"
+                end
+            end
+            lines[#lines + 1] = "BLIZZ_" .. bfName .. "_VIS: " .. (#visList > 0 and table.concat(visList, " | ") or "none")
+        end
+    end
     return lines
 end
 
