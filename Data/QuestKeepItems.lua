@@ -55,10 +55,21 @@ local function GetLocalizedZoneName(mapID, fallback)
 end
 
 local function GetLocalizedQuestTitle(questId, fallback)
-    if IsSafeNum(questId) and questId > 0 and C_QuestLog and C_QuestLog.GetTitleForQuestID then
-        local ok, title = pcall(C_QuestLog.GetTitleForQuestID, questId)
-        if ok and IsSafeStr(title) then
-            return title
+    if IsSafeNum(questId) and questId > 0 then
+        if C_QuestLog and C_QuestLog.GetTitleForQuestID then
+            local ok, title = pcall(C_QuestLog.GetTitleForQuestID, questId)
+            if ok and IsSafeStr(title) then
+                return title
+            end
+        end
+        if QuestUtils_GetQuestName then
+            local okQ, qName = pcall(QuestUtils_GetQuestName, questId)
+            if okQ and IsSafeStr(qName) then
+                return qName
+            end
+        end
+        if C_QuestLog and C_QuestLog.RequestLoadQuestByID then
+            pcall(C_QuestLog.RequestLoadQuestByID, questId)
         end
     end
     return fallback or ("Quest #" .. tostring(questId or "?"))
@@ -584,8 +595,155 @@ for itemID, entry in pairs(FP.QUEST_KEEP_ITEMS) do
     end
 end
 
-local activeLogByName = {}
+local cachedQuestTextByID = {}
+local activeLogIndex = nil
 local activeLogLastBuild = -1
+
+local function StripQuestLevelPrefix(title)
+    if not IsSafeStr(title) then return nil end
+    return (title:gsub("^%s*%[%d+[%+%*%-]?%]%s*", ""))
+end
+
+local function ExtractItemIDFromLink(link)
+    if not IsSafeStr(link) then return nil end
+    local id = link:match("item:(%d+)")
+    return id and tonumber(id) or nil
+end
+
+local function ExtractObjectiveItemCandidates(rawText)
+    local out = {}
+    if not IsSafeStr(rawText) then return out end
+    local s = rawText:match("^%s*(.-)%s*$") or rawText
+    -- Strip trailing completion tags e.g. "(Complete)", "(Completata)", "(Fertig)"
+    s = s:gsub("%s*%([^%)]*[Cc]omplet[^%)]*%)%s*$", "")
+    s = s:gsub("%s*%([Dd]one%)%s*$", "")
+    s = s:gsub("%s*%([Ff]ertig%)%s*$", "")
+    s = s:gsub("%s*%([Tt]ermin[^%)]*%)%s*$", "")
+    -- Strip leading counter ("0/8 Bandana" -> "Bandana") or trailing counter ("Bandana: 0/8" -> "Bandana")
+    local noLead = s:gsub("^%d+%s*/%s*%d+%s*[:%-]?%s*", "")
+    local noTrail = noLead:match("^(.-)%s*:%s*%d+%s*/%s*%d+.*$")
+        or noLead:gsub("%s*%d+%s*/%s*%d+.*$", "")
+        or noLead
+    local core = NormalizeName(noTrail)
+    if core and core ~= "" then
+        out[#out + 1] = core
+        local cleaned = core
+            :gsub("^raccogli%s+", "")
+            :gsub("^trova%s+", "")
+            :gsub("^recupera%s+", "")
+            :gsub("^collect%s+", "")
+            :gsub("^obtain%s+", "")
+            :gsub("^recover%s+", "")
+            :gsub("^loot%s+", "")
+            :gsub("%s+raccolt[oaie]$", "")
+            :gsub("%s+consegnat[oaie]$", "")
+            :gsub("%s+trovat[oaie]$", "")
+            :gsub("%s+uccis[oaie]$", "")
+            :gsub("%s+collected$", "")
+            :gsub("%s+recovered$", "")
+            :gsub("%s+looted$", "")
+            :gsub("%s+slain$", "")
+        cleaned = NormalizeName(cleaned)
+        if cleaned and cleaned ~= "" and cleaned ~= core then
+            out[#out + 1] = cleaned
+        end
+    end
+    return out
+end
+
+local function IsObjectiveNameSimilar(normItem, normCand)
+    if not IsSafeStr(normItem) or not IsSafeStr(normCand) then return false end
+    if normItem == normCand then return true end
+    local lenA, lenB = #normItem, #normCand
+    if lenA < 5 or lenB < 5 then return false end
+    -- Substring containment when lengths closely match (e.g. "Kobold Candle" vs "Kobold Candles")
+    local minLen, maxLen = math.min(lenA, lenB), math.max(lenA, lenB)
+    if minLen >= math.floor(maxLen * 0.72) and (normCand:find(normItem, 1, true) or normItem:find(normCand, 1, true)) then
+        return true
+    end
+    -- Word-by-word inflection check (e.g. "Artiglio di orso" vs "Artigli di orso", "Zanna" vs "Zanne")
+    local wordsA, wordsB = {}, {}
+    for w in normItem:gmatch("%S+") do wordsA[#wordsA + 1] = w end
+    for w in normCand:gmatch("%S+") do wordsB[#wordsB + 1] = w end
+    if #wordsA == 1 and #wordsB == 1 then
+        local wa, wb = wordsA[1], wordsB[1]
+        local minW = math.min(#wa, #wb)
+        if minW >= 6 and math.abs(#wa - #wb) <= 1 and wa:sub(1, minW - 1) == wb:sub(1, minW - 1) then
+            return true
+        end
+    elseif #wordsA >= 2 and #wordsA == #wordsB then
+        for i = 1, #wordsA do
+            local wa, wb = wordsA[i], wordsB[i]
+            if wa ~= wb then
+                local minW = math.min(#wa, #wb)
+                if minW < 4 or math.abs(#wa - #wb) > 2 then
+                    return false
+                end
+                local stemLen = math.max(3, minW - 2)
+                if wa:sub(1, stemLen) ~= wb:sub(1, stemLen) then
+                    return false
+                end
+            end
+        end
+        return true
+    end
+    return false
+end
+
+local function ParseObjectiveProgress(text, obj)
+    local have = (type(obj) == "table" and IsSafeNum(obj.numFulfilled)) and obj.numFulfilled or nil
+    local req = (type(obj) == "table" and IsSafeNum(obj.numRequired) and obj.numRequired > 0) and obj.numRequired or nil
+    if (not have or not req) and IsSafeStr(text) then
+        local c, m = text:match("(%d+)%s*/%s*(%d+)")
+        if c and m then
+            have = have or tonumber(c)
+            req = req or tonumber(m)
+        end
+    end
+    local done = (type(obj) == "table" and obj.finished == true) or (have and req and have >= req)
+    return have or (done and 1 or 0), req or 1, (req ~= nil and req > 0) or (IsSafeStr(text) and text:find("%d+%s*/%s*%d+") ~= nil), done
+end
+
+local function GetContainerItemQuestInfoCompat(bag, slot)
+    if not IsSafeNum(bag) or not IsSafeNum(slot) or slot <= 0 then
+        return false, nil, false
+    end
+    local fn = (C_Container and C_Container.GetContainerItemQuestInfo) or _G.GetContainerItemQuestInfo
+    if not fn then return false, nil, false end
+    local ok, r1, r2, r3 = pcall(fn, bag, slot)
+    if not ok then return false, nil, false end
+    if type(r1) == "table" then
+        local qID = IsSafeNum(r1.questID) and r1.questID > 0 and r1.questID or nil
+        return (r1.isQuestItem == true or qID ~= nil), qID, (r1.isActive == true)
+    end
+    local qID = IsSafeNum(r2) and r2 > 0 and r2 or nil
+    return (r1 == true or r1 == 1 or qID ~= nil), qID, (r3 == true or r3 == 1)
+end
+
+local function IsItemQuestTagged(itemID, itemLink, bag, slot, hintTagged)
+    if hintTagged == true then return true end
+    local isQ, qID = GetContainerItemQuestInfoCompat(bag, slot)
+    if isQ or qID then return true end
+    local qRef = itemLink or itemID
+    local questClass = (Enum and Enum.ItemClass and Enum.ItemClass.Questitem) or 12
+    local questBind = (Enum and Enum.ItemBind and Enum.ItemBind.Quest) or 4
+    if qRef and C_Item and C_Item.GetItemInfoInstant then
+        local ok, _, _, _, _, _, classID = pcall(C_Item.GetItemInfoInstant, qRef)
+        if ok and IsSafeNum(classID) and classID == questClass then
+            return true
+        end
+    end
+    if qRef then
+        local fn = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+        if fn then
+            local ok, _, _, _, _, _, _, _, _, _, _, _, classID, _, bindType = pcall(fn, qRef)
+            if ok and ((IsSafeNum(classID) and classID == questClass) or (IsSafeNum(bindType) and bindType == questBind)) then
+                return true
+            end
+        end
+    end
+    return false
+end
 
 local function RegisterKeepItemName(itemID, itemName)
     if not IsSafeNum(itemID) or not IsSafeStr(itemName) then return end
@@ -599,54 +757,179 @@ end
 
 local function RebuildActiveLogIndex()
     local now = (GetTime and GetTime()) or 0
-    if activeLogLastBuild >= 0 and (now - activeLogLastBuild) < 0.8 then
-        return activeLogByName
+    if activeLogIndex and activeLogLastBuild >= 0 and (now - activeLogLastBuild) < 0.8 then
+        return activeLogIndex
     end
     activeLogLastBuild = now
-    for k in pairs(activeLogByName) do
-        activeLogByName[k] = nil
+
+    local index = {
+        byNormObj = {},
+        byItemID  = {},
+        byQuestID = {},
+        objList   = {},
+        entries   = {},
+    }
+
+    local numEntries = 0
+    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries then
+        local okN, n = pcall(C_QuestLog.GetNumQuestLogEntries)
+        if okN and IsSafeNum(n) then numEntries = n end
+    elseif GetNumQuestLogEntries then
+        local okN, n = pcall(GetNumQuestLogEntries)
+        if okN and IsSafeNum(n) then numEntries = n end
     end
 
-    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
-        local okNum, numEntries = pcall(C_QuestLog.GetNumQuestLogEntries)
-        if okNum and IsSafeNum(numEntries) then
-            for i = 1, numEntries do
-                local okInfo, info = pcall(C_QuestLog.GetInfo, i)
-                if okInfo and type(info) == "table" and not info.isHeader
-                    and IsSafeNum(info.questID) and IsSafeStr(info.title) then
-                    local okObjs, objs = pcall(C_QuestLog.GetQuestObjectives, info.questID)
-                    if okObjs and type(objs) == "table" then
-                        for _, obj in ipairs(objs) do
-                            if type(obj) == "table" and not obj.finished and obj.type == "item" and IsSafeStr(obj.text) then
-                                local objItem = obj.text:match("^(.-)%s*:%s*%d+%s*/%s*%d+") or obj.text:gsub("%s*%d+%s*/%s*%d+.*$", "")
-                                local norm = NormalizeName(objItem)
-                                if norm and norm ~= "" then
-                                    activeLogByName[norm] = activeLogByName[norm] or {}
-                                    table.insert(activeLogByName[norm], {
-                                        questId = info.questID,
-                                        title   = info.title,
-                                        level   = IsSafeNum(info.level) and info.level or (UnitLevel("player") or 1),
-                                        count   = (IsSafeNum(obj.numRequired) and obj.numRequired > 0) and obj.numRequired or 1,
-                                        have    = IsSafeNum(obj.numFulfilled) and obj.numFulfilled or 0,
-                                        zone    = "",
-                                        mapID   = 0,
-                                        inLog   = true,
-                                    })
-                                end
-                            end
-                        end
+    -- Read quest descriptions safely only while QuestLogFrame is closed so we never disrupt user selection
+    local canReadLogText = (GetQuestLogQuestText ~= nil and SelectQuestLogEntry ~= nil)
+        and not (QuestLogFrame and QuestLogFrame.IsVisible and QuestLogFrame:IsVisible())
+    local origSel = (canReadLogText and GetQuestLogSelection) and select(2, pcall(GetQuestLogSelection)) or nil
+    local playerLvl = UnitLevel("player") or 1
+
+    for i = 1, numEntries do
+        local qid, rawTitle, lvl, isHeader, isComplete
+        if C_QuestLog and C_QuestLog.GetInfo then
+            local okI, info = pcall(C_QuestLog.GetInfo, i)
+            if okI and type(info) == "table" then
+                qid = info.questID
+                rawTitle = info.title
+                lvl = info.level
+                isHeader = info.isHeader
+                isComplete = info.readyForTurnIn == true or info.isComplete == true or info.isComplete == 1
+            end
+        end
+        if (not isHeader) and (not IsSafeNum(qid) or not IsSafeStr(rawTitle)) and GetQuestLogTitle then
+            local okT, t, l, _, hdr, _, cmp, _, q = pcall(GetQuestLogTitle, i)
+            if okT then
+                rawTitle = rawTitle or t
+                lvl = lvl or l
+                if isHeader == nil then isHeader = hdr end
+                if not isComplete then isComplete = (cmp == 1 or cmp == true) end
+                if not IsSafeNum(qid) and IsSafeNum(q) and q > 0 then qid = q end
+            end
+        end
+        if (not IsSafeNum(qid) or qid <= 0) and GetQuestLink then
+            local okL, qLink = pcall(GetQuestLink, i)
+            local linkQ = (okL and IsSafeStr(qLink)) and qLink:match("quest:(%d+)") or nil
+            if linkQ then qid = tonumber(linkQ) end
+        end
+
+        if not isHeader and IsSafeNum(qid) and qid > 0 then
+            local cleanTitle = GetLocalizedQuestTitle(qid, StripQuestLevelPrefix(rawTitle) or rawTitle)
+            local questLvl = IsSafeNum(lvl) and lvl or playerLvl
+            local questReady = isComplete == true
+            if not questReady and C_QuestLog and C_QuestLog.ReadyForTurnIn then
+                local okR, r = pcall(C_QuestLog.ReadyForTurnIn, qid)
+                if okR and r == true then questReady = true end
+            end
+
+            local rawObjs = {}
+            if C_QuestLog and C_QuestLog.GetQuestObjectives then
+                local okO, objs = pcall(C_QuestLog.GetQuestObjectives, qid)
+                if okO and type(objs) == "table" and #objs > 0 then
+                    rawObjs = objs
+                end
+            end
+            if #rawObjs == 0 and GetQuestLogLeaderBoard then
+                local numLB = 0
+                if GetNumQuestLeaderBoards then
+                    local okLB, cnt = pcall(GetNumQuestLeaderBoards, i)
+                    if okLB and IsSafeNum(cnt) then numLB = cnt end
+                end
+                for j = 1, numLB do
+                    local okD, desc, objType, done = pcall(GetQuestLogLeaderBoard, j, i)
+                    if okD and IsSafeStr(desc) then
+                        rawObjs[#rawObjs + 1] = {
+                            text     = desc,
+                            type     = objType,
+                            finished = (done == true or done == 1),
+                        }
                     end
                 end
             end
+
+            local textChunks = { string.lower(cleanTitle) }
+            if GetQuestLogSpecialItemInfo then
+                local okSp, spLink = pcall(GetQuestLogSpecialItemInfo, i)
+                local spID = okSp and ExtractItemIDFromLink(spLink) or nil
+                if IsSafeNum(spID) and spID > 0 then
+                    index.byItemID[spID] = index.byItemID[spID] or {}
+                    table.insert(index.byItemID[spID], {
+                        questId   = qid,
+                        title     = cleanTitle,
+                        level     = questLvl,
+                        count     = 1,
+                        have      = 1,
+                        hasCount  = false,
+                        isUseItem = true,
+                        isReady   = questReady,
+                        inLog     = true,
+                    })
+                end
+            end
+
+            for _, obj in ipairs(rawObjs) do
+                if type(obj) == "table" and IsSafeStr(obj.text) then
+                    textChunks[#textChunks + 1] = string.lower(obj.text)
+                    local have, req, hasCount, objDone = ParseObjectiveProgress(obj.text, obj)
+                    local objEntry = {
+                        questId  = qid,
+                        title    = cleanTitle,
+                        level    = questLvl,
+                        count    = req,
+                        have     = have,
+                        hasCount = hasCount,
+                        isReady  = questReady or objDone,
+                        inLog    = true,
+                        objType  = obj.type,
+                        cands    = ExtractObjectiveItemCandidates(obj.text),
+                    }
+                    index.objList[#index.objList + 1] = objEntry
+                    for _, cand in ipairs(objEntry.cands) do
+                        index.byNormObj[cand] = index.byNormObj[cand] or {}
+                        table.insert(index.byNormObj[cand], objEntry)
+                    end
+                end
+            end
+
+            if canReadLogText and not cachedQuestTextByID[qid] then
+                local okS = pcall(SelectQuestLogEntry, i)
+                if okS then
+                    local okQT, qDesc, qObj = pcall(GetQuestLogQuestText)
+                    if okQT then
+                        local full = string.lower((IsSafeStr(qObj) and qObj or "") .. " " .. (IsSafeStr(qDesc) and qDesc or ""))
+                        cachedQuestTextByID[qid] = full
+                    end
+                end
+            end
+            if cachedQuestTextByID[qid] then
+                textChunks[#textChunks + 1] = cachedQuestTextByID[qid]
+            end
+
+            local summaryEntry = {
+                questId       = qid,
+                title         = cleanTitle,
+                level         = questLvl,
+                isReady       = questReady,
+                inLog         = true,
+                fullTextLower = table.concat(textChunks, " "),
+            }
+            index.byQuestID[qid] = summaryEntry
+            index.entries[#index.entries + 1] = summaryEntry
         end
     end
 
-    return activeLogByName
+    if origSel and IsSafeNum(origSel) and origSel > 0 and SelectQuestLogEntry then
+        pcall(SelectQuestLogEntry, origSel)
+    end
+
+    activeLogIndex = index
+    return activeLogIndex
 end
 
 --- Clear cached active-quest-log item mappings after quest state changes.
 function FP:InvalidateQuestKeepCache()
     activeLogLastBuild = -1
+    activeLogIndex = nil
 end
 
 local function ShouldIncludeQuestEntry(q, playerFaction, playerLevel, playerMapID, playerParentMapID, inLog)
@@ -676,15 +959,32 @@ local function ShouldIncludeQuestEntry(q, playerFaction, playerLevel, playerMapI
     return (qLvl >= playerLevel - 3) and (qLvl <= playerLevel + 14)
 end
 
---- Return structured quest-keep advice for an item if it should not be vendored.
+local function AddResolvedQuestMatch(matches, seenQuests, data)
+    if not data or not IsSafeNum(data.questId) then return end
+    local existing = seenQuests[data.questId]
+    if existing then
+        if data.startsQuest then existing.startsQuest = true end
+        if data.isUseItem then existing.isUseItem = true end
+        if data.isReady then existing.isReady = true end
+        if data.hasCount and not existing.hasCount then
+            existing.hasCount = true
+            existing.count = data.count
+            existing.have = data.have
+        end
+        return
+    end
+    seenQuests[data.questId] = data
+    table.insert(matches, data)
+end
+
+--- Resolve all quest references for an item (active log, special quest item, starter, or curated DB).
 --- @param itemID number|nil
 --- @param itemName string|nil
+--- @param opts table|nil  { bag, slot, lootSlot, itemLink, hintQuestTagged, includeVendorKeep }
 --- @return table|nil
-function FP:GetQuestKeepInfo(itemID, itemName)
-    local s = NexusKitDB and NexusKitDB.settings
-    if s and s.warnKeepQuestLoot == false then return nil end
-
-    local resolvedID = IsSafeNum(itemID) and itemID or nil
+function FP:GetItemQuestInfo(itemID, itemName, opts)
+    opts = type(opts) == "table" and opts or {}
+    local resolvedID = IsSafeNum(itemID) and itemID or ExtractItemIDFromLink(opts.itemLink)
     if resolvedID and IsSafeStr(itemName) then
         RegisterKeepItemName(resolvedID, itemName)
     end
@@ -692,12 +992,26 @@ function FP:GetQuestKeepInfo(itemID, itemName)
         resolvedID = keepByNormName[NormalizeName(itemName) or ""]
     end
 
+    local bag = opts.bag
+    local slot = opts.slot
+    local lootSlot = opts.lootSlot
+    local isQuestTagged = IsItemQuestTagged(resolvedID, opts.itemLink, bag, slot, opts.hintQuestTagged)
+
+    local bagQuestFlag, bagQuestID, bagQuestActive = GetContainerItemQuestInfoCompat(bag, slot)
+    if bagQuestFlag then isQuestTagged = true end
+
+    local lootQuestID = nil
+    if IsSafeNum(lootSlot) and lootSlot > 0 and GetLootSlotInfo then
+        local okL, _, _, _, _, _, _, isLootQuest, qidL = pcall(GetLootSlotInfo, lootSlot)
+        if okL then
+            if isLootQuest == true then isQuestTagged = true end
+            if IsSafeNum(qidL) and qidL > 0 then lootQuestID = qidL end
+        end
+    end
+
     local dbEntry = resolvedID and FP.QUEST_KEEP_ITEMS[resolvedID] or nil
     local normName = NormalizeName(itemName) or (dbEntry and NormalizeName(dbEntry.en)) or nil
-    local activeList = normName and RebuildActiveLogIndex()[normName] or nil
-    if not dbEntry and (not activeList or #activeList == 0) then
-        return nil
-    end
+    local activeIdx = RebuildActiveLogIndex()
 
     local playerFaction = self.GetPlayerFaction and self:GetPlayerFaction() or UnitFactionGroup("player")
     local playerLevel = self.GetPlayerLevel and self:GetPlayerLevel() or (UnitLevel("player") or 1)
@@ -709,29 +1023,134 @@ function FP:GetQuestKeepInfo(itemID, itemName)
             playerParentMapID = mInfo.parentMapID
         end
     end
+    local curZoneName = GetLocalizedZoneName(playerMapID, "")
+    local playerCont = GetContinentForMap(playerMapID)
 
     local bagCount = resolvedID and GetItemCountCompat(resolvedID, false) or 0
     local totalCount = resolvedID and GetItemCountCompat(resolvedID, true) or bagCount
 
     local matches = {}
     local seenQuests = {}
-    local playerCont = GetContinentForMap(playerMapID)
+    local hasActiveMatch = false
 
+    local function AddDirectQuestID(qID, forceStarter)
+        if not IsSafeNum(qID) or qID <= 0 then return end
+        local logEntry = activeIdx.byQuestID[qID]
+        local inLog = (logEntry ~= nil) or IsQuestInLog(qID)
+        hasActiveMatch = true
+        AddResolvedQuestMatch(matches, seenQuests, {
+            questId     = qID,
+            title       = (logEntry and logEntry.title) or GetLocalizedQuestTitle(qID),
+            level       = (logEntry and logEntry.level) or playerLevel,
+            zoneName    = curZoneName,
+            mapID       = playerMapID or 0,
+            count       = 1,
+            have        = totalCount > 0 and 1 or 0,
+            hasCount    = false,
+            inLog       = inLog,
+            startsQuest = forceStarter and not inLog,
+            isReady     = logEntry and logEntry.isReady or false,
+            sameZone    = true,
+            sameCont    = true,
+        })
+    end
+
+    -- 1) Direct quest reference from container/loot API
+    if bagQuestID then AddDirectQuestID(bagQuestID, not bagQuestActive) end
+    if lootQuestID then AddDirectQuestID(lootQuestID, false) end
+
+    -- 2) Active usable quest item exact itemID match
+    if resolvedID and activeIdx.byItemID[resolvedID] then
+        for _, aq in ipairs(activeIdx.byItemID[resolvedID]) do
+            hasActiveMatch = true
+            AddResolvedQuestMatch(matches, seenQuests, {
+                questId   = aq.questId,
+                title     = aq.title,
+                level     = aq.level,
+                zoneName  = curZoneName,
+                mapID     = playerMapID or 0,
+                count     = aq.count or 1,
+                have      = aq.have or 1,
+                hasCount  = aq.hasCount == true,
+                isUseItem = aq.isUseItem == true,
+                isReady   = aq.isReady == true,
+                inLog     = true,
+                sameZone  = true,
+                sameCont  = true,
+            })
+        end
+    end
+
+    -- 3) Active Quest Log objective matches (exact first, then inflection/prefix similarity)
+    if normName then
+        local exactObjs = activeIdx.byNormObj[normName]
+        if exactObjs then
+            for _, aq in ipairs(exactObjs) do
+                hasActiveMatch = true
+                AddResolvedQuestMatch(matches, seenQuests, {
+                    questId  = aq.questId,
+                    title    = aq.title,
+                    level    = aq.level,
+                    zoneName = curZoneName,
+                    mapID    = playerMapID or 0,
+                    count    = aq.count or 1,
+                    have     = aq.have or totalCount,
+                    hasCount = aq.hasCount ~= false,
+                    isReady  = aq.isReady == true,
+                    inLog    = true,
+                    sameZone = true,
+                    sameCont = true,
+                })
+            end
+        elseif #normName >= 5 then
+            for _, aq in ipairs(activeIdx.objList) do
+                if isQuestTagged or aq.objType == "item" or aq.objType == "object" or aq.objType == "collect" or aq.objType == nil then
+                    for _, cand in ipairs(aq.cands) do
+                        if IsObjectiveNameSimilar(normName, cand) then
+                            hasActiveMatch = true
+                            AddResolvedQuestMatch(matches, seenQuests, {
+                                questId  = aq.questId,
+                                title    = aq.title,
+                                level    = aq.level,
+                                zoneName = curZoneName,
+                                mapID    = playerMapID or 0,
+                                count    = aq.count or 1,
+                                have     = aq.have or totalCount,
+                                hasCount = aq.hasCount ~= false,
+                                isReady  = aq.isReady == true,
+                                inLog    = true,
+                                sameZone = true,
+                                sameCont = true,
+                            })
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4) Curated QUEST_KEEP_ITEMS database (include if vendor warning enabled, already matched/active, or quest-tagged)
     if dbEntry and type(dbEntry.quests) == "table" then
         for _, q in ipairs(dbEntry.quests) do
-            local inLog = IsQuestInLog(q.questId)
-            if ShouldIncludeQuestEntry(q, playerFaction, playerLevel, playerMapID, playerParentMapID, inLog) then
-                seenQuests[q.questId] = true
+            local inLog = (activeIdx.byQuestID[q.questId] ~= nil) or IsQuestInLog(q.questId)
+            local allow = inLog or (opts.includeVendorKeep == true and ShouldIncludeQuestEntry(q, playerFaction, playerLevel, playerMapID, playerParentMapID, false))
+                or (isQuestTagged and (not q.faction or q.faction == "Both" or not playerFaction or q.faction == playerFaction) and (q.repeatable or not IsQuestCompleted(q.questId)))
+            if allow then
+                if inLog then hasActiveMatch = true end
                 local sameZone = IsSafeNum(q.mapID) and q.mapID > 0 and (q.mapID == playerMapID or q.mapID == playerParentMapID)
                 local sameCont = (not playerCont) or (not IsSafeNum(q.mapID)) or q.mapID <= 0 or (GetContinentForMap(q.mapID) == playerCont)
-                table.insert(matches, {
+                local logQ = activeIdx.byQuestID[q.questId]
+                AddResolvedQuestMatch(matches, seenQuests, {
                     questId    = q.questId,
                     title      = GetLocalizedQuestTitle(q.questId, q.name),
-                    level      = q.level or 1,
+                    level      = (logQ and logQ.level) or q.level or 1,
                     zoneName   = GetLocalizedZoneName(q.mapID, q.zone),
                     mapID      = q.mapID or 0,
                     count      = q.count or 1,
+                    hasCount   = true,
                     inLog      = inLog,
+                    isReady    = (logQ and logQ.isReady) or (totalCount >= (q.count or 1)),
                     sameZone   = sameZone,
                     sameCont   = sameCont,
                     repeatable = q.repeatable == true,
@@ -741,18 +1160,22 @@ function FP:GetQuestKeepInfo(itemID, itemName)
         end
     end
 
-    if activeList then
-        for _, aq in ipairs(activeList) do
-            if not seenQuests[aq.questId] then
-                seenQuests[aq.questId] = true
-                table.insert(matches, {
+    -- 5) Fallback for confirmed Blizzard Quest Items mentioned by name inside active quest description text
+    if isQuestTagged and #matches == 0 and normName and #normName >= 5 then
+        for _, aq in ipairs(activeIdx.entries) do
+            if aq.fullTextLower and aq.fullTextLower:find(normName, 1, true) then
+                hasActiveMatch = true
+                AddResolvedQuestMatch(matches, seenQuests, {
                     questId  = aq.questId,
                     title    = aq.title,
-                    level    = aq.level or playerLevel,
-                    zoneName = GetLocalizedZoneName(playerMapID, aq.zone),
+                    level    = aq.level,
+                    zoneName = curZoneName,
                     mapID    = playerMapID or 0,
-                    count    = aq.count or 1,
+                    count    = 1,
+                    have     = 1,
+                    hasCount = false,
                     inLog    = true,
+                    isReady  = aq.isReady == true,
                     sameZone = true,
                     sameCont = true,
                 })
@@ -765,6 +1188,7 @@ function FP:GetQuestKeepInfo(itemID, itemName)
     end
 
     table.sort(matches, function(a, b)
+        if (a.startsQuest == true) ~= (b.startsQuest == true) then return a.startsQuest == true end
         if a.inLog ~= b.inLog then return a.inLog end
         if a.sameZone ~= b.sameZone then return a.sameZone end
         if a.sameCont ~= b.sameCont then return a.sameCont end
@@ -773,15 +1197,33 @@ function FP:GetQuestKeepInfo(itemID, itemName)
     end)
 
     return {
-        itemID     = resolvedID,
-        bagCount   = bagCount,
-        totalCount = totalCount,
-        quests     = matches,
-        primary    = matches[1],
+        itemID         = resolvedID,
+        isQuestTagged  = isQuestTagged,
+        hasActiveMatch = hasActiveMatch,
+        bagCount       = bagCount,
+        totalCount     = totalCount,
+        quests         = matches,
+        primary        = matches[1],
     }
 end
 
---- Scan carried bags for items needed by active, same-zone, or upcoming quests.
+--- Return structured quest-keep advice for an item if it should not be vendored.
+--- @param itemID number|nil
+--- @param itemName string|nil
+--- @param bag number|nil
+--- @param slot number|nil
+--- @return table|nil
+function FP:GetQuestKeepInfo(itemID, itemName, bag, slot)
+    local s = NexusKitDB and NexusKitDB.settings
+    if s and s.warnKeepQuestLoot == false then return nil end
+    return self:GetItemQuestInfo(itemID, itemName, {
+        bag               = bag,
+        slot              = slot,
+        includeVendorKeep = true,
+    })
+end
+
+--- Scan carried bags for vendible items needed by active, same-zone, or upcoming quests.
 --- @return table[]
 function FP:ScanBagsForQuestKeepItems()
     local results = {}
@@ -799,8 +1241,8 @@ function FP:ScanBagsForQuestKeepItems()
                     local key = tostring(info.itemID)
                     if not seen[key] then
                         seen[key] = true
-                        local keepInfo = self:GetQuestKeepInfo(info.itemID, info.itemName)
-                        if keepInfo then
+                        local keepInfo = self:GetQuestKeepInfo(info.itemID, info.itemName, bag, slot)
+                        if keepInfo and not keepInfo.isQuestTagged then
                             table.insert(results, {
                                 itemID   = info.itemID,
                                 itemName = info.itemName,

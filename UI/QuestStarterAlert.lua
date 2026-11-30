@@ -293,6 +293,23 @@ function FP:ShowQuestStarterAlert(data)
     itemNameFs:SetText(data.itemLink or data.itemName or "Oggetto di Missione")
     itemTexture:SetTexture(data.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
 
+    local qInfo = FP.GetItemQuestInfo and FP:GetItemQuestInfo(data.itemID, data.itemName, {
+        bag             = data.bag,
+        slot            = data.slot,
+        itemLink        = data.itemLink,
+        hintQuestTagged = true,
+    })
+    local primary = qInfo and qInfo.primary
+    if primary and IsSafeStr(primary.title) then
+        local L = FP.L or {}
+        local fmt = L["QUEST_STARTER_ALERT_QUEST"] or "Starts quest: |cffffd200%s|r"
+        local baseDesc = L["QUEST_STARTER_ALERT_DESC"] or "You looted an item that begins a quest!\nDo you want to start this quest now?"
+        promptFs:SetText(string.format(fmt, primary.title) .. "\n" .. baseDesc)
+        alertFrame:SetHeight(158)
+    else
+        alertFrame:SetHeight(145)
+    end
+
     alertFrame:Show()
     pcall(PlaySound, SOUNDKIT.UI_QUEST_START or 876, "Master")
 end

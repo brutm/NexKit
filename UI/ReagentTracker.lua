@@ -2935,10 +2935,12 @@ function FP:RefreshBagOverlays()
             end
 
             local isTracked = FP:IsReagentTracked(itemID, name)
-            local isKeep = IsQuestKeepEnabled() and FP.GetQuestKeepInfo and (FP:GetQuestKeepInfo(itemID, name) ~= nil)
+            local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(itemID, name, bag, slot) or nil
+            local isKeep = (keepInfo ~= nil)
             local isSkill = IsHighlightEnabled() and (FP:GetSkillUpReagentInfo(itemID, name) ~= nil)
             local isTrackable = IsBagTrackableReagent(itemID, link, name, isTracked, isKeep, isSkill, quality)
-            local showBtn = IsBagTrackButtonsEnabled() and isTrackable
+            local isPureQuestItem = (keepInfo and keepInfo.isQuestTagged and not isSkill and not IsKnownRecipeReagent(itemID, name)) and true or false
+            local showBtn = IsBagTrackButtonsEnabled() and isTrackable and (isTracked or not isPureQuestItem)
             local isRecentLoot = recentEnabled
                 and IsSafeNum(bag) and bag >= 0 and IsSafeNum(slot) and slot > 0
                 and FP:IsBagSlotRecentLoot(bag, slot, itemID)
@@ -2982,8 +2984,13 @@ end
 -------------------------------------------------------------------------------
 local function AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
     if not tooltip or not keepInfo or not keepInfo.quests or #keepInfo.quests == 0 then return end
-    tooltip:AddLine(L["QUEST_KEEP_TIP_HEADER"] or "|cffffb020[NexusKit - Do Not Sell!]|r Needed for quests:",
-        1.0, 0.72, 0.18, true)
+    if keepInfo.isQuestTagged then
+        tooltip:AddLine(L["QUEST_ITEM_TIP_HEADER"] or "|cffffd200[NexKit - Quest Item]|r Refers to quest:",
+            1.0, 0.84, 0.20, true)
+    else
+        tooltip:AddLine(L["QUEST_KEEP_TIP_HEADER"] or "|cffffb020[NexusKit - Do Not Sell!]|r Needed for quests:",
+            1.0, 0.72, 0.18, true)
+    end
 
     local totalHave = keepInfo.totalCount or keepInfo.bagCount or 0
     local shown = 0
@@ -2996,7 +3003,11 @@ local function AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
         end
 
         local tag
-        if q.inLog then
+        if q.startsQuest then
+            tag = L["QUEST_KEEP_TAG_STARTS"] or "Starts quest"
+        elseif q.inLog and q.isReady then
+            tag = L["QUEST_KEEP_TAG_READY"] or "Ready"
+        elseif q.inLog then
             tag = L["QUEST_KEEP_TAG_ACTIVE"] or "Active"
         elseif q.sameZone then
             tag = L["QUEST_KEEP_TAG_SAME_ZONE"] or "Same zone"
@@ -3004,13 +3015,25 @@ local function AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
             tag = "Lvl " .. tostring(q.level or "?")
         end
 
+        local lvlPart = (not q.startsQuest and IsSafeNum(q.level) and q.level > 0) and (" | Lvl " .. tostring(q.level)) or ""
         local zonePart = (q.zoneName and q.zoneName ~= "") and (" (" .. q.zoneName .. ")") or ""
+        local have = (q.inLog and IsSafeNum(q.have)) and q.have or totalHave
         local need = q.count or 1
-        local done = totalHave >= need
-        local suffix = done and (" " .. (L["QUEST_KEEP_TIP_ENOUGH"] or "(Ready)")) or ""
-        local line = string.format("  [%s | Lvl %d] %s%s — %d/%d%s",
-            tag, q.level or 1, q.title or "Quest", zonePart, totalHave, need, suffix)
-        if done then
+        local hasCount = (q.hasCount ~= false)
+        local done = (not q.startsQuest) and ((q.isReady == true) or (hasCount and have >= need))
+
+        local line
+        if not hasCount then
+            line = string.format("  [%s%s] %s%s", tag, lvlPart, q.title or "Quest", zonePart)
+        else
+            local suffix = done and (" " .. (L["QUEST_KEEP_TIP_ENOUGH"] or "(Ready)")) or ""
+            line = string.format("  [%s%s] %s%s — %d/%d%s",
+                tag, lvlPart, q.title or "Quest", zonePart, have, need, suffix)
+        end
+
+        if q.startsQuest then
+            tooltip:AddLine(line, 0.50, 0.92, 1.0, true)
+        elseif done then
             tooltip:AddLine(line, 0.55, 0.98, 0.55, true)
         else
             tooltip:AddLine(line, 1.0, 0.90, 0.65, true)
@@ -3018,16 +3041,48 @@ local function AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
     end
 end
 
-local function AppendReagentTooltipLines(tooltip, itemID, itemName, bag, slot)
+local function TooltipHasQuestTag(tooltip)
+    local ttName = tooltip and tooltip.GetName and tooltip:GetName()
+    if not IsSafeStr(ttName) then return false end
+    local numLines = (tooltip.NumLines and tooltip:NumLines()) or 0
+    for i = 2, math.min(6, numLines) do
+        local fs = _G[ttName .. "TextLeft" .. i]
+        local txt = fs and fs.GetText and fs:GetText()
+        if IsSafeStr(txt) then
+            if (ITEM_BIND_QUEST and txt == ITEM_BIND_QUEST)
+                or (ITEM_STARTS_QUEST and (txt == ITEM_STARTS_QUEST or txt:find(ITEM_STARTS_QUEST, 1, true)))
+                or txt == "Quest Item"
+                or txt == "Oggetto di missione" then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function AppendReagentTooltipLines(tooltip, itemID, itemName, bag, slot, lootSlot, itemLink)
     if not tooltip or not (IsSafeNum(itemID) or IsSafeStr(itemName)) then return end
     local L = FP.L or {}
     if IsRecentLootHighlightEnabled() and IsSafeNum(bag) and IsSafeNum(slot) and FP:IsBagSlotRecentLoot(bag, slot, itemID) then
         tooltip:AddLine(L["RECENT_LOOT_TIP"] or "|cffffe44d[NexKit Recent Loot]|r Collected in latest pickup",
             1.0, 0.90, 0.30, true)
     end
-    local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(itemID, itemName) or nil
-    if keepInfo then
-        AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
+    local hintTagged = TooltipHasQuestTag(tooltip)
+    local questInfo
+    if FP.GetItemQuestInfo then
+        questInfo = FP:GetItemQuestInfo(itemID, itemName, {
+            bag               = bag,
+            slot              = slot,
+            lootSlot          = lootSlot,
+            itemLink          = itemLink,
+            hintQuestTagged   = hintTagged,
+            includeVendorKeep = IsQuestKeepEnabled(),
+        })
+    elseif IsQuestKeepEnabled() and FP.GetQuestKeepInfo then
+        questInfo = FP:GetQuestKeepInfo(itemID, itemName, bag, slot)
+    end
+    if questInfo then
+        AppendQuestKeepTooltipLines(tooltip, questInfo, L)
     end
     local skillInfo = IsHighlightEnabled() and FP:GetSkillUpReagentInfo(itemID, itemName) or nil
     if skillInfo then
@@ -3043,7 +3098,7 @@ local function AppendReagentTooltipLines(tooltip, itemID, itemName, bag, slot)
         tooltip:AddLine(string.format(L["REAGENT_TIP_TRACKED"] or "|cff40e0ff[NexKit Tracked]|r In bags: %s", cntStr),
             0.55, 0.92, 1.0, true)
         tooltip:AddLine("|cff88ccffAlt+Click to untrack|r", 0.70, 0.85, 1.0, true)
-    else
+    elseif not (questInfo and questInfo.isQuestTagged) then
         tooltip:AddLine("|cff88ccffAlt+Click or click [+] to track reagent|r", 0.60, 0.82, 0.90, true)
     end
 end
@@ -3052,30 +3107,46 @@ local tooltipHooked = false
 local function EnsureTooltipHooks()
     if tooltipHooked then return end
     tooltipHooked = true
-    local function ResolveOwnerBagSlot(tooltip)
+    local function ResolveOwnerSlots(tooltip)
         local owner = tooltip.GetOwner and tooltip:GetOwner()
-        if owner and not IsForbiddenObj(owner) then
-            return GetBagAndSlotFromButton(owner)
+        if not owner or IsForbiddenObj(owner) then
+            return nil, nil, nil
         end
-        return nil, nil
+        if LootFrame and not IsForbiddenObj(LootFrame) and LootFrame:IsShown() then
+            local oName = owner.GetName and owner:GetName() or ""
+            local isLootBtn = (owner.GetSlotIndex ~= nil)
+                or (IsSafeStr(oName) and oName:match("^LootButton%d+$") ~= nil)
+                or (owner.GetParent and owner:GetParent() == LootFrame)
+            if isLootBtn then
+                local ls = (owner.GetSlotIndex and select(2, pcall(owner.GetSlotIndex, owner)))
+                    or (IsSafeNum(owner.slot) and owner.slot)
+                    or SafeCallNum(owner, "GetID")
+                if IsSafeNum(ls) and ls > 0 then
+                    return nil, nil, ls
+                end
+            end
+        end
+        local bag, slot = GetBagAndSlotFromButton(owner)
+        return bag, slot, nil
     end
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
             if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
             if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
             local id = data and IsSafeNum(data.id) and data.id or nil
-            local name
+            local name, link
             if tooltip.GetItem then
                 local ok, iName, iLink = pcall(tooltip.GetItem, tooltip)
                 if ok then
                     name = IsSafeStr(iName) and iName or nil
-                    if not id and IsSafeStr(iLink) then
-                        id = ExtractItemIDFromLink(iLink)
+                    link = IsSafeStr(iLink) and iLink or nil
+                    if not id and link then
+                        id = ExtractItemIDFromLink(link)
                     end
                 end
             end
-            local bag, slot = ResolveOwnerBagSlot(tooltip)
-            AppendReagentTooltipLines(tooltip, id, name, bag, slot)
+            local bag, slot, lootSlot = ResolveOwnerSlots(tooltip)
+            AppendReagentTooltipLines(tooltip, id, name, bag, slot, lootSlot, link)
         end)
     else
         for _, tt in ipairs({ GameTooltip, ItemRefTooltip }) do
@@ -3084,9 +3155,10 @@ local function EnsureTooltipHooks()
                     if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
                     local ok, iName, iLink = pcall(tooltip.GetItem, tooltip)
                     if ok then
-                        local id = IsSafeStr(iLink) and ExtractItemIDFromLink(iLink) or nil
-                        local bag, slot = ResolveOwnerBagSlot(tooltip)
-                        AppendReagentTooltipLines(tooltip, id, IsSafeStr(iName) and iName or nil, bag, slot)
+                        local link = IsSafeStr(iLink) and iLink or nil
+                        local id = link and ExtractItemIDFromLink(link) or nil
+                        local bag, slot, lootSlot = ResolveOwnerSlots(tooltip)
+                        AppendReagentTooltipLines(tooltip, id, IsSafeStr(iName) and iName or nil, bag, slot, lootSlot, link)
                     end
                 end)
             end
