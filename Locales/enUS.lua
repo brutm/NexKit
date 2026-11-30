@@ -414,6 +414,10 @@ local enUS = {
     -- Quest Keep (Do-Not-Sell Loot Alerts)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Warn not to sell quest loot",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Highlights loot and bag items needed for same-zone or upcoming quests and shows which quests need them in tooltips & at vendors.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Highlight recently looted items in bags",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Illuminates items collected in your latest pickup batch with a bright pulsing border so you can spot them immediately when opening bags.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Recent Loot]|r Collected in latest pickup",
+    RECENT_LOOT_CLEARED               = "Recent loot highlights cleared.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - Do Not Sell!]|r Needed for quests:",
     QUEST_KEEP_TIP_ENOUGH            = "(Ready)",

@@ -300,6 +300,10 @@ FP.Locales["esES"] = {
     -- Aviso de botín de misión (No vender)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Avisar para no vender botín de misión",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Resalta en botín y bolsas los objetos necesarios para misiones de esta zona o niveles próximos, mostrando las misiones en tooltips y mercaderes.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Resaltar objetos recogidos recientemente",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Ilumina los objetos de tu última recogida con un borde brillante pulsante para verlos al instante al abrir las bolsas.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Recién recogido]|r Obtenido en el último botín",
+    RECENT_LOOT_CLEARED               = "Resaltado de botín reciente limpiado.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - ¡No vender!]|r Necesario para misiones:",
     QUEST_KEEP_TIP_ENOUGH            = "(Listo)",

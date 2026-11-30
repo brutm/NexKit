@@ -300,6 +300,10 @@ FP.Locales["deDE"] = {
     -- Quest-Beute-Schutz (Nicht verkaufen)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Vor Verkauf von Quest-Beute warnen",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Markiert Beute und Taschen-Items für Quest-Ziele derselben Zone oder kommender Stufen in Tooltips und beim Händler.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Kürzlich geplünderte Items hervorheben",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Leuchtet zuletzt erhaltene Gegenstände mit einem pulsierenden Leuchtrahmen in den Taschen aus, damit sie beim Öffnen sofort auffallen.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Neuzugang]|r Zuletzt erhalten",
+    RECENT_LOOT_CLEARED               = "Hervorhebung für kürzlich geplünderte Items zurückgesetzt.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - Nicht verkaufen!]|r Benötigt für Quests:",
     QUEST_KEEP_TIP_ENOUGH            = "(Bereit)",

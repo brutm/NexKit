@@ -38,8 +38,14 @@ local function IsTrackedHudEnabled()
     return GetSettings().profShowTrackedHud ~= false
 end
 
+local RECENT_LOOT = { r = 1.00, g = 0.89, b = 0.28, hex = "ffe44d" } -- Radiant Luminous Gold
+
 local function IsQuestKeepEnabled()
     return GetSettings().warnKeepQuestLoot ~= false
+end
+
+local function IsRecentLootHighlightEnabled()
+    return GetSettings().highlightRecentLoot ~= false
 end
 
 local function IsBagTrackButtonsEnabled()
@@ -56,6 +62,12 @@ local function EnsureCharTables()
     end
     if type(NexusKitCharDB.trackedReagents) ~= "table" then
         NexusKitCharDB.trackedReagents = {}
+    end
+    if type(NexusKitCharDB.recentLootSlots) ~= "table" then
+        NexusKitCharDB.recentLootSlots = {}
+    end
+    if type(NexusKitCharDB.recentLootMeta) ~= "table" then
+        NexusKitCharDB.recentLootMeta = {}
     end
     return NexusKitCharDB
 end
@@ -717,6 +729,31 @@ local function ApplySolidButtonColors(btn, isTracked, hovered)
     end
 end
 
+local RECENT_CORNER_POINTS = { "TOPLEFT", "TOPRIGHT", "BOTTOMLEFT", "BOTTOMRIGHT" }
+
+local function SetRecentCornerVisual(ov, visible, r, g, b, a, legLen)
+    if not ov or not ov.recentCorners then return end
+    for _, bar in ipairs(ov.recentCorners) do
+        if visible then
+            if legLen then
+                if bar.isHoriz then
+                    bar:SetSize(legLen, 3)
+                else
+                    bar:SetSize(3, legLen)
+                end
+            end
+            if r and g and b then
+                bar:SetVertexColor(r, g, b, a or 1)
+            elseif a then
+                bar:SetAlpha(a)
+            end
+            bar:Show()
+        else
+            bar:Hide()
+        end
+    end
+end
+
 local function HideSlotOverlay(ov)
     if not ov then return end
     ov.itemID = nil
@@ -724,11 +761,16 @@ local function HideSlotOverlay(ov)
     ov.itemIcon = nil
     ov.itemLink = nil
     ov.isTracked = false
+    ov.isRecentLoot = false
+    ov.hasPrimarySemantic = false
     ov.shouldShowOv = nil
     ov.shouldShowBtn = nil
     ov.targetRef = nil
     ov.windowRef = nil
     if ov.glow then ov.glow:Hide() end
+    if ov.recentWash then ov.recentWash:Hide() end
+    if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
+    SetRecentCornerVisual(ov, false)
     if ov.badge then ov.badge:Hide() end
     if ov.badgeBg then ov.badgeBg:Hide() end
     if ov.trackBtn then
@@ -753,6 +795,15 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
     })
     ov:SetBackdropBorderColor(0, 0, 0, 0)
 
+    local wash = ov:CreateTexture(nil, "ARTWORK")
+    wash:SetTexture("Interface\\Buttons\\WHITE8x8")
+    wash:SetBlendMode("ADD")
+    wash:SetPoint("TOPLEFT", ov, "TOPLEFT", 2, -2)
+    wash:SetPoint("BOTTOMRIGHT", ov, "BOTTOMRIGHT", -2, 2)
+    wash:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 0.24)
+    wash:Hide()
+    ov.recentWash = wash
+
     local glow = ov:CreateTexture(nil, "OVERLAY")
     glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
     glow:SetBlendMode("ADD")
@@ -761,6 +812,39 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
     glow:SetSize(gSize, gSize)
     glow:Hide()
     ov.glow = glow
+
+    local outerGlow = ov:CreateTexture(nil, "OVERLAY", nil, 1)
+    outerGlow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    outerGlow:SetBlendMode("ADD")
+    outerGlow:SetPoint("CENTER", ov, "CENTER", 0, 0)
+    local ogSize = math.floor((iconSize or 36) * 1.82)
+    outerGlow:SetSize(ogSize, ogSize)
+    outerGlow:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 0.85)
+    outerGlow:Hide()
+    ov.recentOuterGlow = outerGlow
+
+    local corners = {}
+    local leg = math.max(8, math.min(13, math.floor((iconSize or 36) * 0.28)))
+    for _, pt in ipairs(RECENT_CORNER_POINTS) do
+        local hBar = ov:CreateTexture(nil, "OVERLAY", nil, 6)
+        hBar:SetTexture("Interface\\Buttons\\WHITE8x8")
+        hBar:SetSize(leg, 3)
+        hBar:SetPoint(pt, ov, pt, 0, 0)
+        hBar:SetVertexColor(1.0, 0.96, 0.62, 0.98)
+        hBar.isHoriz = true
+        hBar:Hide()
+        corners[#corners + 1] = hBar
+
+        local vBar = ov:CreateTexture(nil, "OVERLAY", nil, 6)
+        vBar:SetTexture("Interface\\Buttons\\WHITE8x8")
+        vBar:SetSize(3, leg)
+        vBar:SetPoint(pt, ov, pt, 0, 0)
+        vBar:SetVertexColor(1.0, 0.96, 0.62, 0.98)
+        vBar.isHoriz = false
+        vBar:Hide()
+        corners[#corners + 1] = vBar
+    end
+    ov.recentCorners = corners
 
     if showTrackBtn then
         local btn = CreateFrame("Button", nil, hostFrame)
@@ -963,9 +1047,25 @@ local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
     if not ok then
         return false
     end
+    local maxDim = math.max(w, h)
+    local minDim = math.min(w, h)
     if ov.glow then
-        local gSize = math.floor(math.max(w, h) * 1.55)
+        local gSize = math.floor(maxDim * 1.55)
         ov.glow:SetSize(gSize, gSize)
+    end
+    if ov.recentOuterGlow then
+        local ogSize = math.floor(maxDim * 1.82)
+        ov.recentOuterGlow:SetSize(ogSize, ogSize)
+    end
+    if ov.recentCorners then
+        local leg = math.max(8, math.min(13, math.floor(minDim * 0.28)))
+        for _, bar in ipairs(ov.recentCorners) do
+            if bar.isHoriz then
+                bar:SetSize(leg, 3)
+            else
+                bar:SetSize(3, leg)
+            end
+        end
     end
     if ov.trackBtn then
         ov.trackBtn:SetSize(16, 16)
@@ -979,7 +1079,7 @@ local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
     return true
 end
 
-local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn)
+local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot)
     if not ov then return end
     ov.itemID = IsSafeNum(itemID) and itemID or nil
     ov.itemName = IsSafeStr(itemName) and itemName or nil
@@ -989,9 +1089,12 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     local isTracked = FP:IsReagentTracked(ov.itemID, ov.itemName)
     local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(ov.itemID, ov.itemName) or nil
     local skillInfo = IsHighlightEnabled() and FP:GetSkillUpReagentInfo(ov.itemID, ov.itemName) or nil
+    local recent = (isRecentLoot == true)
     ov.isTracked = isTracked
     ov.keepInfo = keepInfo
     ov.skillInfo = skillInfo
+    ov.isRecentLoot = recent
+    ov.hasPrimarySemantic = (isTracked or keepInfo or skillInfo) and true or false
 
     -- Text badges ("SKILL", "TRACK", "QUEST") are permanently hidden per user request;
     -- hints are delivered via clean tooltip when hovering the slot/button.
@@ -1004,12 +1107,14 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     if isTracked then
         ov:SetBackdropBorderColor(TRACKED.r, TRACKED.g, TRACKED.b, 0.95)
         ov.glow:SetVertexColor(TRACKED.r, TRACKED.g, TRACKED.b, 0.85)
+        ov.glow:SetAlpha(1)
         ov.glow:Show()
         ov.shouldShowOv = true
         ov:Show()
     elseif keepInfo then
         ov:SetBackdropBorderColor(QUEST_KEEP.r, QUEST_KEEP.g, QUEST_KEEP.b, 0.96)
         ov.glow:SetVertexColor(QUEST_KEEP.r, QUEST_KEEP.g, QUEST_KEEP.b, 0.82)
+        ov.glow:SetAlpha(1)
         ov.glow:Show()
         ov.shouldShowOv = true
         ov:Show()
@@ -1017,6 +1122,14 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
         local col = SKILL_COLORS[skillInfo.bestDiff] or ACCENT
         ov:SetBackdropBorderColor(col.r, col.g, col.b, 0.95)
         ov.glow:SetVertexColor(col.r, col.g, col.b, 0.80)
+        ov.glow:SetAlpha(1)
+        ov.glow:Show()
+        ov.shouldShowOv = true
+        ov:Show()
+    elseif recent then
+        ov:SetBackdropBorderColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
+        ov.glow:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 0.95)
+        ov.glow:SetAlpha(0.95)
         ov.glow:Show()
         ov.shouldShowOv = true
         ov:Show()
@@ -1025,6 +1138,24 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
         ov.glow:Hide()
         ov.shouldShowOv = false
         ov:Hide()
+    end
+
+    if recent and ov.shouldShowOv then
+        if ov.recentWash then
+            ov.recentWash:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
+            ov.recentWash:SetAlpha(0.26)
+            ov.recentWash:Show()
+        end
+        if ov.recentOuterGlow then
+            ov.recentOuterGlow:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
+            ov.recentOuterGlow:SetAlpha(0.85)
+            ov.recentOuterGlow:Show()
+        end
+        SetRecentCornerVisual(ov, true, 1.0, 0.96, 0.62, 0.98)
+    else
+        if ov.recentWash then ov.recentWash:Hide() end
+        if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
+        SetRecentCornerVisual(ov, false)
     end
 
     if ov.trackBtn then
@@ -1052,6 +1183,7 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
         self.accum = self.accum + elapsed
         if self.accum < 0.05 then return end
         self.accum = 0
+        local pulseWave
         for _, ov in ipairs(poolTbl) do
             if ov:IsShown() or (ov.trackBtn and ov.trackBtn:IsShown()) or (ov.targetRef and ov.windowRef) then
                 local tr = ov.targetRef
@@ -1068,6 +1200,24 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
                         end
                         if ov.shouldShowBtn and ov.trackBtn and not ov.trackBtn:IsShown() then
                             ov.trackBtn:Show()
+                        end
+                        if ov.isRecentLoot and ov:IsShown() then
+                            if not pulseWave then
+                                pulseWave = 0.5 + 0.5 * math.sin(((GetTime and GetTime()) or 0) * 5.2)
+                            end
+                            if ov.recentWash then
+                                ov.recentWash:SetAlpha(0.14 + 0.24 * pulseWave)
+                            end
+                            if ov.recentOuterGlow then
+                                ov.recentOuterGlow:SetAlpha(0.45 + 0.50 * pulseWave)
+                            end
+                            SetRecentCornerVisual(ov, true, 1.0, 0.92 + 0.06 * pulseWave, 0.45 + 0.35 * pulseWave, 0.84 + 0.16 * pulseWave)
+                            if not ov.hasPrimarySemantic then
+                                ov:SetBackdropBorderColor(1.0, 0.85 + 0.13 * pulseWave, 0.22 + 0.52 * pulseWave, 1.0)
+                                if ov.glow then
+                                    ov.glow:SetAlpha(0.60 + 0.40 * pulseWave)
+                                end
+                            end
                         end
                     else
                         ov:Hide()
@@ -2307,7 +2457,7 @@ local function GetBagAndSlotFromButton(itemBtn, parentWindow)
 end
 
 local function ReadContainerSlotItem(bag, slot)
-    local itemID, link, name, icon, quality
+    local itemID, link, name, icon, quality, stackCount
     if C_Container and C_Container.GetContainerItemInfo then
         local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
         if ok and type(info) == "table" then
@@ -2316,6 +2466,9 @@ local function ReadContainerSlotItem(bag, slot)
             name = IsSafeStr(info.itemName) and info.itemName or nil
             icon = info.iconFileID
             quality = IsSafeNum(info.quality) and info.quality or nil
+            if IsSafeNum(info.stackCount) and info.stackCount > 0 then
+                stackCount = info.stackCount
+            end
         end
     end
     if not itemID and C_Container and C_Container.GetContainerItemID then
@@ -2332,15 +2485,21 @@ local function ReadContainerSlotItem(bag, slot)
         local ok, l = pcall(GetContainerItemLink, bag, slot)
         if ok and IsSafeStr(l) then link = l end
     end
-    if (not icon or not quality) and GetContainerItemInfo then
-        local okL, tex, _, _, q, _, _, itemLink = pcall(GetContainerItemInfo, bag, slot)
+    if (not icon or not quality or not stackCount) and GetContainerItemInfo then
+        local okL, tex, cnt, _, q, _, _, itemLink = pcall(GetContainerItemInfo, bag, slot)
         if okL then
             icon = icon or tex
             quality = quality or (IsSafeNum(q) and q or nil)
             link = link or (IsSafeStr(itemLink) and itemLink or nil)
+            if not stackCount and IsSafeNum(cnt) and cnt > 0 then
+                stackCount = cnt
+            end
         end
     end
-    return itemID, link, name, icon, quality
+    if itemID and not stackCount then
+        stackCount = 1
+    end
+    return itemID, link, name, icon, quality, stackCount
 end
 
 local function PopulateBagOverlayForItem(itemBtn, parentWindow, itemID, link, name, icon, quality, usedRef)
@@ -2500,6 +2659,231 @@ local function BuildBagSlotFrameIndex()
     return map, total
 end
 
+-------------------------------------------------------------------------------
+-- 2b. Recent Loot Highlight Tracker (Latest Pickup Batch)
+-------------------------------------------------------------------------------
+local recentState = {
+    snapshot = nil,
+    ready = false,
+    baselineScheduled = false,
+    lastPickupMono = 0,
+    lastLootEventAt = -999,
+    lastEquipChangedAt = -999,
+}
+
+local function GetMaxContainerBagIndex()
+    return math.max(
+        IsSafeNum(NUM_TOTAL_EQUIPPED_BAG_SLOTS) and NUM_TOTAL_EQUIPPED_BAG_SLOTS or 0,
+        IsSafeNum(NUM_BAG_SLOTS) and NUM_BAG_SLOTS or 4,
+        (Enum and Enum.BagIndex and IsSafeNum(Enum.BagIndex.ReagentBag) and Enum.BagIndex.ReagentBag) or 0
+    )
+end
+
+local function GetContainerNumSlotsCompat(bag)
+    if C_Container and C_Container.GetContainerNumSlots then
+        local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+        if ok and IsSafeNum(n) and n >= 0 then return n end
+    end
+    if _G and _G.GetContainerNumSlots then
+        local ok, n = pcall(_G.GetContainerNumSlots, bag)
+        if ok and IsSafeNum(n) and n >= 0 then return n end
+    end
+    return 0
+end
+
+local function MakeBagSlotKey(bag, slot)
+    return tostring(bag) .. ":" .. tostring(slot)
+end
+
+local function ScanBagSnapshot()
+    local slots = {}
+    local totals = {}
+    local maxBag = GetMaxContainerBagIndex()
+    for bag = 0, maxBag do
+        local numSlots = GetContainerNumSlotsCompat(bag)
+        for slot = 1, numSlots do
+            local itemID, link, _, _, _, count = ReadContainerSlotItem(bag, slot)
+            if not itemID and IsSafeStr(link) then
+                itemID = ExtractItemIDFromLink(link)
+            end
+            if IsSafeNum(itemID) and itemID > 0 then
+                local cnt = (IsSafeNum(count) and count > 0) and count or 1
+                slots[MakeBagSlotKey(bag, slot)] = { itemID = itemID, count = cnt }
+                totals[itemID] = (totals[itemID] or 0) + cnt
+            end
+        end
+    end
+    return { slots = slots, totals = totals }
+end
+
+local function PruneRecentLootToSnapshot(snap)
+    local db = EnsureCharTables()
+    if not db or type(db.recentLootSlots) ~= "table" or not snap then return end
+    for key, markedID in pairs(db.recentLootSlots) do
+        local cur = snap.slots[key]
+        if not cur or cur.itemID ~= markedID then
+            db.recentLootSlots[key] = nil
+        end
+    end
+end
+
+local function InitializeBagSnapshotBaseline()
+    EnsureCharTables()
+    local snap = ScanBagSnapshot()
+    recentState.snapshot = snap
+    recentState.ready = true
+    recentState.baselineScheduled = false
+    PruneRecentLootToSnapshot(snap)
+end
+
+local function MarkBagsViewedNow()
+    if not recentState.ready then return end
+    local db = EnsureCharTables()
+    if not db or type(db.recentLootSlots) ~= "table" then return end
+    if next(db.recentLootSlots) ~= nil then
+        db.recentLootMeta.bagsOpenedSinceLoot = true
+    end
+end
+
+local function MarkBagsClosedAfterView()
+    if not recentState.ready then return end
+    local db = EnsureCharTables()
+    if not db or type(db.recentLootSlots) ~= "table" then return end
+    if next(db.recentLootSlots) ~= nil and db.recentLootMeta.bagsOpenedSinceLoot then
+        db.recentLootMeta.bagsClosedAfterView = true
+    end
+end
+
+local function ProcessBagSnapshotDiff()
+    local db = EnsureCharTables()
+    if not db then return false end
+    if not recentState.ready or not recentState.snapshot then
+        return false
+    end
+
+    local oldSnap = recentState.snapshot
+    local newSnap = ScanBagSnapshot()
+    local recent = db.recentLootSlots
+    local meta = db.recentLootMeta
+    local nowMono = (GetTime and GetTime()) or 0
+    local nowEpoch = (time and time()) or 0
+
+    local age = 9999
+    if IsSafeNum(recentState.lastPickupMono) and recentState.lastPickupMono > 0 and nowMono >= recentState.lastPickupMono then
+        age = nowMono - recentState.lastPickupMono
+    elseif IsSafeNum(meta.lastPickupEpoch) and meta.lastPickupEpoch > 0 and nowEpoch >= meta.lastPickupEpoch then
+        age = nowEpoch - meta.lastPickupEpoch
+    end
+
+    -- Guard against unequipped items entering bags right on PLAYER_EQUIPMENT_CHANGED
+    local lootWindowOpen = LootFrame and not IsForbiddenObj(LootFrame) and LootFrame:IsShown()
+    local equipGuarded = (nowMono - (recentState.lastEquipChangedAt or -999)) <= 1.25
+        and (nowMono - (recentState.lastLootEventAt or -999)) > 1.25
+        and not lootWindowOpen
+
+    local gainedIDs = {}
+    local hasNewGain = false
+    if not equipGuarded then
+        for id, newTotal in pairs(newSnap.totals) do
+            local oldTotal = oldSnap.totals[id] or 0
+            if newTotal > oldTotal then
+                gainedIDs[id] = true
+                hasNewGain = true
+            end
+        end
+    end
+
+    -- Preserve already-highlighted items if dragged/sorted to a different bag slot
+    local preserved = {}
+    local movedCounts = {}
+    for key, markedID in pairs(recent) do
+        local cur = newSnap.slots[key]
+        if cur and cur.itemID == markedID then
+            preserved[key] = markedID
+        elseif (newSnap.totals[markedID] or 0) > 0 then
+            movedCounts[markedID] = (movedCounts[markedID] or 0) + 1
+        end
+    end
+
+    if next(movedCounts) ~= nil then
+        for key, cur in pairs(newSnap.slots) do
+            local id = cur.itemID
+            local need = movedCounts[id] or 0
+            if need > 0 and not preserved[key] then
+                local old = oldSnap.slots[key]
+                if not old or old.itemID ~= id or cur.count > old.count then
+                    preserved[key] = id
+                    movedCounts[id] = need - 1
+                end
+            end
+        end
+    end
+
+    -- Start a clean new batch if previous batch was already viewed & closed (or idle timeout)
+    local changed = false
+    if hasNewGain then
+        local anyBagOpen = IsAnyBagFrameVisible() and true or false
+        local shouldResetBatch = (meta.bagsClosedAfterView == true)
+            or (meta.bagsOpenedSinceLoot == true and age > 8)
+            or (age > 120)
+
+        if shouldResetBatch then
+            preserved = {}
+            meta.bagsOpenedSinceLoot = anyBagOpen
+            meta.bagsClosedAfterView = false
+        elseif anyBagOpen then
+            meta.bagsOpenedSinceLoot = true
+        end
+
+        for key, cur in pairs(newSnap.slots) do
+            if gainedIDs[cur.itemID] then
+                local old = oldSnap.slots[key]
+                if not old or old.itemID ~= cur.itemID or cur.count > old.count then
+                    preserved[key] = cur.itemID
+                    changed = true
+                end
+            end
+        end
+
+        if changed then
+            recentState.lastPickupMono = nowMono
+            meta.lastPickupEpoch = nowEpoch
+        end
+    end
+
+    db.recentLootSlots = preserved
+    recentState.snapshot = newSnap
+    return changed
+end
+
+function FP:IsBagSlotRecentLoot(bag, slot, itemID)
+    if not IsSafeNum(bag) or not IsSafeNum(slot) then return false end
+    local recent = NexusKitCharDB and NexusKitCharDB.recentLootSlots
+    if type(recent) ~= "table" then return false end
+    local markedID = recent[MakeBagSlotKey(bag, slot)]
+    if not IsSafeNum(markedID) then return false end
+    if IsSafeNum(itemID) and itemID > 0 and markedID ~= itemID then
+        return false
+    end
+    return true
+end
+
+function FP:ClearRecentLootHighlights()
+    local db = EnsureCharTables()
+    if db then
+        db.recentLootSlots = {}
+        db.recentLootMeta = {
+            lastPickupEpoch = 0,
+            bagsOpenedSinceLoot = false,
+            bagsClosedAfterView = false,
+        }
+    end
+    recentState.lastPickupMono = 0
+    if IsAnyBagFrameVisible() and FP.RefreshBagOverlays then
+        FP:RefreshBagOverlays()
+    end
+end
+
 function FP:RefreshBagOverlays()
     if not IsAnyBagFrameVisible() then
         bagOverlayHost:Hide()
@@ -2509,8 +2893,11 @@ function FP:RefreshBagOverlays()
         return
     end
 
+    MarkBagsViewedNow()
+
     local bagButtons = GetVisibleBagButtons()
     local used = 0
+    local recentEnabled = IsRecentLootHighlightEnabled()
 
     for _, entry in ipairs(bagButtons) do
         local itemBtn = entry.btn
@@ -2552,10 +2939,12 @@ function FP:RefreshBagOverlays()
             local isSkill = IsHighlightEnabled() and (FP:GetSkillUpReagentInfo(itemID, name) ~= nil)
             local isTrackable = IsBagTrackableReagent(itemID, link, name, isTracked, isKeep, isSkill, quality)
             local showBtn = IsBagTrackButtonsEnabled() and isTrackable
+            local isRecentLoot = recentEnabled
+                and IsSafeNum(bag) and bag >= 0 and IsSafeNum(slot) and slot > 0
+                and FP:IsBagSlotRecentLoot(bag, slot, itemID)
 
-            -- ONLY create/show overlay for valid reagents, tracked items, quest keeps, or skill reagents!
-            -- Non-reagents (swords, shields, hearthstone, armor, food, potions, junk) are completely skipped.
-            if isTrackable and (isTracked or isKeep or isSkill or showBtn) then
+            -- Highlight trackable reagents (tracked/quest/skill/[+]) OR any item recently collected in bags.
+            if (isTrackable and (isTracked or isKeep or isSkill or showBtn)) or isRecentLoot then
                 used = used + 1
                 local ov = bagOvPool[used]
                 if not ov then
@@ -2568,7 +2957,7 @@ function FP:RefreshBagOverlays()
 
                 local okSync = SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win)
                 if okSync then
-                    ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn)
+                    ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn, isRecentLoot)
                 else
                     HideSlotOverlay(ov)
                     used = used - 1
@@ -2629,9 +3018,13 @@ local function AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
     end
 end
 
-local function AppendReagentTooltipLines(tooltip, itemID, itemName)
+local function AppendReagentTooltipLines(tooltip, itemID, itemName, bag, slot)
     if not tooltip or not (IsSafeNum(itemID) or IsSafeStr(itemName)) then return end
     local L = FP.L or {}
+    if IsRecentLootHighlightEnabled() and IsSafeNum(bag) and IsSafeNum(slot) and FP:IsBagSlotRecentLoot(bag, slot, itemID) then
+        tooltip:AddLine(L["RECENT_LOOT_TIP"] or "|cffffe44d[NexKit Recent Loot]|r Collected in latest pickup",
+            1.0, 0.90, 0.30, true)
+    end
     local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(itemID, itemName) or nil
     if keepInfo then
         AppendQuestKeepTooltipLines(tooltip, keepInfo, L)
@@ -2659,6 +3052,13 @@ local tooltipHooked = false
 local function EnsureTooltipHooks()
     if tooltipHooked then return end
     tooltipHooked = true
+    local function ResolveOwnerBagSlot(tooltip)
+        local owner = tooltip.GetOwner and tooltip:GetOwner()
+        if owner and not IsForbiddenObj(owner) then
+            return GetBagAndSlotFromButton(owner)
+        end
+        return nil, nil
+    end
     if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
         TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
             if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
@@ -2674,7 +3074,8 @@ local function EnsureTooltipHooks()
                     end
                 end
             end
-            AppendReagentTooltipLines(tooltip, id, name)
+            local bag, slot = ResolveOwnerBagSlot(tooltip)
+            AppendReagentTooltipLines(tooltip, id, name, bag, slot)
         end)
     else
         for _, tt in ipairs({ GameTooltip, ItemRefTooltip }) do
@@ -2684,7 +3085,8 @@ local function EnsureTooltipHooks()
                     local ok, iName, iLink = pcall(tooltip.GetItem, tooltip)
                     if ok then
                         local id = IsSafeStr(iLink) and ExtractItemIDFromLink(iLink) or nil
-                        AppendReagentTooltipLines(tooltip, id, IsSafeStr(iName) and iName or nil)
+                        local bag, slot = ResolveOwnerBagSlot(tooltip)
+                        AppendReagentTooltipLines(tooltip, id, IsSafeStr(iName) and iName or nil, bag, slot)
                     end
                 end)
             end
@@ -3422,8 +3824,10 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
 
     local anyBag = IsAnyBagFrameVisible()
     if not anyBag then
-        if self.lastSig ~= "" then
+        if self.wasAnyBagVisible or self.lastSig ~= "" then
+            self.wasAnyBagVisible = false
             self.lastSig = ""
+            MarkBagsClosedAfterView()
             bagOverlayHost:Hide()
             for _, ov in ipairs(bagOvPool) do
                 HideSlotOverlay(ov)
@@ -3431,6 +3835,8 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
         end
         return
     end
+    self.wasAnyBagVisible = true
+    MarkBagsViewedNow()
 
     local sig = GetOpenBagsSignature()
     local needRefresh = false
@@ -3560,6 +3966,7 @@ SafeRegisterReagentEvent("BAG_UPDATE_DELAYED")
 SafeRegisterReagentEvent("BAG_CONTAINER_UPDATE")
 SafeRegisterReagentEvent("CHAT_MSG_LOOT")
 SafeRegisterReagentEvent("BAG_SLOT_FLAGS_UPDATED")
+SafeRegisterReagentEvent("PLAYER_EQUIPMENT_CHANGED")
 SafeRegisterReagentEvent("BAG_OPEN")
 SafeRegisterReagentEvent("BAG_CLOSED")
 SafeRegisterReagentEvent("UI_SCALE_CHANGED")
@@ -3596,9 +4003,27 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
             EnsureHooks()
             if IsAnyBagFrameVisible() then FP:RefreshBagOverlays() end
         end)
+        if not recentState.ready and not recentState.baselineScheduled then
+            recentState.baselineScheduled = true
+            SafeAfter(0.60, function()
+                InitializeBagSnapshotBaseline()
+                if IsAnyBagFrameVisible() then FP:RefreshBagOverlays() end
+            end)
+        end
     elseif event == "BAG_OPEN" or event == "BAG_CLOSED" then
         EnsureHooks()
+        if event == "BAG_OPEN" then
+            MarkBagsViewedNow()
+        else
+            SafeAfter(0.05, function()
+                if not IsAnyBagFrameVisible() then
+                    MarkBagsClosedAfterView()
+                end
+            end)
+        end
         ScheduleBagShowRefreshes()
+    elseif event == "PLAYER_EQUIPMENT_CHANGED" then
+        recentState.lastEquipChangedAt = (GetTime and GetTime()) or 0
     elseif event == "BAG_UPDATE" or event == "BAG_CONTAINER_UPDATE" or event == "BAG_SLOT_FLAGS_UPDATED" or event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" or event == "CINEMATIC_STOP" or event == "UNIT_EXITED_VEHICLE" or event == "PLAYER_REGEN_ENABLED" then
         if FP.RefreshTrackedReagentsHUD then
             FP:RefreshTrackedReagentsHUD()
@@ -3607,6 +4032,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
             ScheduleBagShowRefreshes()
         end
     elseif event == "CHAT_MSG_LOOT" then
+        recentState.lastLootEventAt = (GetTime and GetTime()) or 0
         if FP.RefreshTrackedReagentsHUD then
             FP:RefreshTrackedReagentsHUD()
         end
@@ -3621,12 +4047,14 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
         profOverlayHost:Hide()
     elseif event == "LOOT_OPENED" or event == "LOOT_READY" or event == "LOOT_SLOT_CHANGED" or event == "LOOT_SLOT_CLEARED" then
+        recentState.lastLootEventAt = (GetTime and GetTime()) or 0
         EnsureHooks()
         FP:RefreshLootOverlays()
         if C_Timer and C_Timer.After then
             C_Timer.After(0.03, function() FP:RefreshLootOverlays() end)
         end
     elseif event == "LOOT_CLOSED" then
+        recentState.lastLootEventAt = (GetTime and GetTime()) or 0
         FP:RefreshLootOverlays()
     elseif event == "MERCHANT_SHOW" then
         EnsureHooks()
@@ -3638,24 +4066,19 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "BAG_UPDATE_DELAYED" then
         -- Resolve any name-only tracked reagents from current bags
         local tracked = NexusKitCharDB and NexusKitCharDB.trackedReagents
-        if type(tracked) == "table" and C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo then
-            local maxBag = math.max(
-                IsSafeNum(NUM_TOTAL_EQUIPPED_BAG_SLOTS) and NUM_TOTAL_EQUIPPED_BAG_SLOTS or 0,
-                IsSafeNum(NUM_BAG_SLOTS) and NUM_BAG_SLOTS or 4,
-                (Enum and Enum.BagIndex and IsSafeNum(Enum.BagIndex.ReagentBag) and Enum.BagIndex.ReagentBag) or 0
-            )
+        if type(tracked) == "table" and (C_Container or _G.GetContainerItemInfo) then
+            local maxBag = GetMaxContainerBagIndex()
             for bag = 0, maxBag do
-                local okSlots, n = pcall(C_Container.GetContainerNumSlots, bag)
-                if okSlots and IsSafeNum(n) then
-                    for slot = 1, n do
-                        local okI, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
-                        if okI and type(info) == "table" and IsSafeNum(info.itemID) and IsSafeStr(info.itemName) then
-                            FindTrackedEntry(info.itemID, info.itemName)
-                        end
+                local n = GetContainerNumSlotsCompat(bag)
+                for slot = 1, n do
+                    local id, _, name = ReadContainerSlotItem(bag, slot)
+                    if IsSafeNum(id) and IsSafeStr(name) then
+                        FindTrackedEntry(id, name)
                     end
                 end
             end
         end
+        ProcessBagSnapshotDiff()
         FP:RefreshTrackedReagentsHUD()
         FP:RefreshBagOverlays()
         FP:RefreshProfSlotOverlays()

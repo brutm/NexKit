@@ -1687,6 +1687,7 @@ local SV_DEFAULTS = {
         highlightQuestRewards   = true,
         rewardSpecByClass       = {},
         warnKeepQuestLoot       = true,
+        highlightRecentLoot     = true,
         syncDeprioritizeDungeons = true,
         syncPreferWatched       = true,
         syncSuggestTrainers     = true,
@@ -1884,6 +1885,11 @@ local function HandleSlashCommand(input)
             local statusStr = NexusKitDB.settings.profBagTrackButtons and "|cff00ff00ATTIVATI|r" or "|cffff0000DISATTIVATI|r"
             FP:Print("Pulsanti [+] sui reagenti in borsa: " .. statusStr)
         end
+    elseif cmd == "lootclear" or cmd == "recentclear" then
+        if FP.ClearRecentLootHighlights then
+            FP:ClearRecentLootHighlights()
+        end
+        FP:Print((FP.L and FP.L["RECENT_LOOT_CLEARED"]) or "Recent loot highlights cleared.")
     elseif cmd == "buffs" or cmd == "buff" then
         if FP.ToggleBuffAdvisor then
             FP:ToggleBuffAdvisor()

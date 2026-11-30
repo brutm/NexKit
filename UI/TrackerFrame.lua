@@ -1469,6 +1469,13 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
+            kind = "checkbox", key = "highlightRecentLoot", default = true,
+            labelKey = "SETTING_RECENT_LOOT_HIGHLIGHT", tipKey = "SETTING_RECENT_LOOT_HIGHLIGHT_TIP", fallback = "Highlight recently looted items in bags",
+            onChange = function()
+                if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
+            end,
+        },
+        {
             kind = "checkbox", key = "syncDeprioritizeDungeons", default = true,
             labelKey = "SETTING_SYNC_NO_DUNGEON", tipKey = "SETTING_SYNC_NO_DUNGEON_TIP", fallback = "Sync: Put dungeons at the end",
             onChange = function()

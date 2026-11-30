@@ -300,6 +300,10 @@ FP.Locales["ruRU"] = {
     -- Защита квестовой добычи (Не продавать)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Предупреждать о квестовой добыче",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Подсвечивает в добыче и сумках предметы, нужные для текущих или ближайших заданий, и показывает подсказки у торговцев.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Подсвечивать недавно собранные предметы",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Подсвечивает предметы из последнего сбора яркой пульсирующей рамкой, чтобы сразу видеть их при открытии сумок.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Новая добыча]|r Собрано недавно",
+    RECENT_LOOT_CLEARED               = "Подсветка недавней добычи сброшена.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - Не продавать!]|r Нужно для заданий:",
     QUEST_KEEP_TIP_ENOUGH            = "(Готово)",

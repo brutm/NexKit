@@ -404,6 +404,10 @@ FP.Locales["itIT"] = {
     -- Avviso Loot per Quest (Non Vendere)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Avvisa di non vendere loot per quest",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Evidenzia in loot e borse gli oggetti utili per quest della stessa zona o dei livelli successivi, indicando quali quest li richiedono nei tooltip e dai mercanti.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Illumina oggetti raccolti di recente nelle borse",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Evidenzia con un bordo luminoso pulsante gli oggetti dell'ultima raccolta così da individuarli subito appena apri le borse.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Raccolto di recente]|r Ottenuto nell'ultima raccolta",
+    RECENT_LOOT_CLEARED               = "Evidenziazione oggetti recenti azzerata.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - Non Vendere!]|r Serve per queste quest:",
     QUEST_KEEP_TIP_ENOUGH            = "(Pronto)",

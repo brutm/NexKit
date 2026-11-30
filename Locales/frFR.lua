@@ -300,6 +300,10 @@ FP.Locales["frFR"] = {
     -- Alerte butin de quête (Ne pas vendre)
     SETTING_WARN_KEEP_QUEST_LOOT     = "Avertir avant de vendre du butin de quête",
     SETTING_WARN_KEEP_QUEST_LOOT_TIP = "Met en avant dans le butin et les sacs les objets requis pour des quêtes de la zone ou des niveaux suivants, avec détails en infobulle et chez les marchands.",
+    SETTING_RECENT_LOOT_HIGHLIGHT     = "Mettre en avant le butin récent dans les sacs",
+    SETTING_RECENT_LOOT_HIGHLIGHT_TIP = "Illumine les objets ramassés lors de votre dernière récolte avec une bordure lumineuse pulsante dès l'ouverture des sacs.",
+    RECENT_LOOT_TIP                   = "|cffffe44d[NexKit Récent]|r Obtenu lors du dernier ramassage",
+    RECENT_LOOT_CLEARED               = "Surbrillance du butin récent effacée.",
     REAGENT_BADGE_KEEP               = "QUEST",
     QUEST_KEEP_TIP_HEADER            = "|cffffb020[NexKit - Ne pas vendre !]|r Requis pour ces quêtes :",
     QUEST_KEEP_TIP_ENOUGH            = "(Prêt)",
