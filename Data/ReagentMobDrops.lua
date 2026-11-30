@@ -198,39 +198,40 @@ local REAGENT_NAME_TO_ID = {
 }
 
 local ANIMAL_KEYWORDS = {
-    ["boar"]        = { "boar", "cinghiale", "porco", "swine" },
-    ["cinghiale"]   = { "boar", "cinghiale", "porco", "swine" },
-    ["wolf"]        = { "wolf", "lupo", "worg" },
-    ["lupo"]        = { "wolf", "lupo", "worg" },
-    ["bear"]        = { "bear", "orso" },
-    ["orso"]        = { "bear", "orso" },
-    ["spider"]      = { "spider", "ragno", "tarantula" },
-    ["ragno"]       = { "spider", "ragno", "tarantula" },
+    ["boar"]        = { "boar", "cinghiale", "porco", "swine", "goretusk", "bellygrub", "helboar", "felboar" },
+    ["cinghiale"]   = { "boar", "cinghiale", "porco", "swine", "goretusk", "bellygrub", "helboar", "felboar" },
+    ["wolf"]        = { "wolf", "lupo", "worg", "coyote", "prowler", "ghostpaw", "bloodmaw", "howler" },
+    ["lupo"]        = { "wolf", "lupo", "worg", "coyote", "prowler", "ghostpaw", "bloodmaw", "howler" },
+    ["bear"]        = { "bear", "orso", "grizzly", "kodiak", "shardtooth", "iceclaw" },
+    ["orso"]        = { "bear", "orso", "grizzly", "kodiak", "shardtooth", "iceclaw" },
+    ["spider"]      = { "spider", "ragno", "tarantula", "tarantola", "recluse", "widow", "webspinner", "moss stalker", "deepmoss", "timberweb", "smolderweb", "boneweb", "bloodweb", "crystal fang", "chatter" },
+    ["ragno"]       = { "spider", "ragno", "tarantula", "tarantola", "recluse", "widow", "webspinner", "moss stalker", "deepmoss", "timberweb", "smolderweb", "boneweb", "bloodweb", "crystal fang", "chatter" },
     ["crocolisk"]   = { "crocolisk", "coccodrillo", "alligator" },
     ["coccodrillo"] = { "crocolisk", "coccodrillo", "alligator" },
-    ["raptor"]      = { "raptor" },
-    ["lion"]        = { "lion", "leone", "panther", "pantera", "tiger", "tigre", "cat", "gatto", "leopard", "cougar" },
-    ["leone"]       = { "lion", "leone", "panther", "pantera", "tiger", "tigre", "cat", "gatto", "leopard", "cougar" },
-    ["tiger"]       = { "tiger", "tigre", "panther", "pantera", "cat" },
-    ["tigre"]       = { "tiger", "tigre", "panther", "pantera", "cat" },
-    ["turtle"]      = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
-    ["tartaruga"]   = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
-    ["tortoise"]    = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "ironback", "gammerita", "gritjaw" },
+    ["raptor"]      = { "raptor", "velociraptor", "bloodfen", "lashtail", "sunscale" },
+    ["velociraptor"] = { "raptor", "velociraptor", "bloodfen", "lashtail", "sunscale" },
+    ["lion"]        = { "lion", "leone", "panther", "pantera", "tiger", "tigre", "cat", "gatto", "leopard", "cougar", "savannah huntress", "savannah patriarch", "savannah highmane", "savannah prowler", "flatland prowler", "ridge stalker", "crag stalker", "shadowmaw", "moonstalker", "nightsaber", "frostsaber", "lynx", "lince", "saber" },
+    ["leone"]       = { "lion", "leone", "panther", "pantera", "tiger", "tigre", "cat", "gatto", "leopard", "cougar", "savannah huntress", "savannah patriarch", "savannah highmane", "savannah prowler", "flatland prowler", "ridge stalker", "crag stalker", "shadowmaw", "moonstalker", "nightsaber", "frostsaber", "lynx", "lince", "saber" },
+    ["tiger"]       = { "tiger", "tigre", "panther", "pantera", "cat", "cougar", "lion", "leone", "shadowmaw", "moonstalker", "nightsaber", "frostsaber", "saber" },
+    ["tigre"]       = { "tiger", "tigre", "panther", "pantera", "cat", "cougar", "lion", "leone", "shadowmaw", "moonstalker", "nightsaber", "frostsaber", "saber" },
+    ["turtle"]      = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "sparkleshell", "ironback", "gammerita", "gritjaw" },
+    ["tartaruga"]   = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "sparkleshell", "ironback", "gammerita", "gritjaw" },
+    ["tortoise"]    = { "turtle", "tartaruga", "tortoise", "testuggine", "snapjaw", "mudrock", "spikeshell", "steelshell", "sparkleshell", "ironback", "gammerita", "gritjaw" },
     ["murloc"]      = { "murloc", "torn fin", "bluegill", "greymist", "saltscale", "wrathfin", "vilefin", "rockjaw", "grimscale", "blindlight", "mirefin" },
-    ["scorpid"]     = { "scorpid", "scorpione", "silithid" },
-    ["scorpione"]   = { "scorpid", "scorpione", "silithid" },
+    ["scorpid"]     = { "scorpid", "scorpione", "silithid", "deathstinger", "venomtail" },
+    ["scorpione"]   = { "scorpid", "scorpione", "silithid", "deathstinger", "venomtail" },
     ["gorilla"]     = { "gorilla", "skymane", "mistvale", "elder mistvale" },
     ["bat"]         = { "bat", "pipistrello" },
     ["pipistrello"] = { "bat", "pipistrello" },
-    ["crab"]        = { "crab", "granchio", "crawler", "surf crawler", "tide crawler" },
-    ["granchio"]    = { "crab", "granchio", "crawler", "surf crawler", "tide crawler" },
-    ["crawler"]     = { "crawler", "crab", "granchio" },
-    ["stag"]        = { "stag", "cervo", "gazelle", "gazella", "elk", "moonstalker" },
+    ["crab"]        = { "crab", "granchio", "crawler", "surf crawler", "tide crawler", "drysnap", "muckshell", "reef crawler", "clackers" },
+    ["granchio"]    = { "crab", "granchio", "crawler", "surf crawler", "tide crawler", "drysnap", "muckshell", "reef crawler", "clackers" },
+    ["crawler"]     = { "crawler", "crab", "granchio", "drysnap", "muckshell", "reef crawler", "clackers" },
+    ["stag"]        = { "stag", "cervo", "gazelle", "gazella", "elk" },
     ["cervo"]       = { "stag", "cervo", "gazelle", "gazella", "elk" },
-    ["snake"]       = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent" },
-    ["serpente"]    = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent" },
-    ["basilisk"]    = { "basilisk", "basilisco", "stonebasilisk" },
-    ["basilisco"]   = { "basilisk", "basilisco", "stonebasilisk" },
+    ["snake"]       = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent", "cloud serpent", "pridewing", "hakkari" },
+    ["serpente"]    = { "snake", "serpente", "adder", "cobra", "viper", "wind serpent", "cloud serpent", "pridewing", "hakkari" },
+    ["basilisk"]    = { "basilisk", "basilisco", "stonebasilisk", "crystalhide", "glasshide", "jadespine", "scalebelly", "dampscale" },
+    ["basilisco"]   = { "basilisk", "basilisco", "stonebasilisk", "crystalhide", "glasshide", "jadespine", "scalebelly", "dampscale" },
     ["dragon"]      = { "dragon", "drago", "whelp", "draghetto", "drake", "dragonkin", "wyrmkin" },
     ["drago"]       = { "dragon", "drago", "whelp", "draghetto", "drake", "dragonkin", "wyrmkin" },
     ["whelp"]       = { "whelp", "draghetto", "dragonkin" },
@@ -241,25 +242,103 @@ local ANIMAL_KEYWORDS = {
     ["squalo"]      = { "shark", "squalo" },
     ["chimaera"]    = { "chimaera", "chimera" },
     ["chimera"]     = { "chimaera", "chimera" },
-    ["yeti"]        = { "yeti" },
-    ["ogre"]        = { "ogre", "crushridge", "mo'grosh", "dunemaul", "gordunni", "splinterfist", "firegut" },
+    ["yeti"]        = { "yeti", "wendigo", "icebeard" },
+    ["ogre"]        = { "ogre", "crushridge", "mo'grosh", "dunemaul", "gordunni", "splinterfist", "firegut", "boulderfist", "warmaul" },
     ["kodo"]        = { "kodo" },
     ["zhevra"]      = { "zhevra" },
-    ["coyote"]      = { "coyote", "wolf", "lupo" },
-    ["condor"]      = { "condor", "vulture", "avvoltoio", "buzzard" },
-    ["vulture"]     = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper" },
-    ["avvoltoio"]   = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper" },
+    ["coyote"]      = { "coyote", "wolf", "lupo", "prowler" },
+    ["condor"]      = { "condor", "vulture", "avvoltoio", "buzzard", "fleshripper", "roc", "fire roc", "windroc", "bonestripper" },
+    ["vulture"]     = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper", "roc", "fire roc", "windroc", "bonestripper" },
+    ["avvoltoio"]   = { "vulture", "avvoltoio", "condor", "buzzard", "carrion bird", "fleshripper", "roc", "fire roc", "windroc", "bonestripper" },
+    ["buzzard"]     = { "buzzard", "vulture", "avvoltoio", "condor", "fleshripper", "roc", "fire roc", "windroc", "bonestripper" },
+    ["roc"]         = { "roc", "fire roc", "searing roc", "windroc", "owlbeast", "buzzard", "vulture" },
     ["goretusk"]    = { "goretusk" },
+    ["fleshripper"] = { "fleshripper", "vulture" },
+    ["helboar"]     = { "helboar", "felboar", "boar" },
     ["plainstrider"] = { "plainstrider", "strider", "zampalesta" },
-    ["strider"]     = { "strider", "plainstrider", "tallstrider", "zampalesta" },
+    ["strider"]     = { "strider", "plainstrider", "tallstrider", "zampalesta", "fen strider" },
     ["ravager"]     = { "ravager", "devastatore" },
     ["talbuk"]      = { "talbuk" },
     ["clefthoof"]   = { "clefthoof" },
-    ["cougar"]      = { "cougar", "panther", "pantera", "lion", "leone", "tiger", "tigre", "lynx", "saber" },
-    ["panther"]     = { "panther", "pantera", "cougar", "lion", "leone", "tiger", "tigre", "saber" },
+    ["cougar"]      = { "cougar", "panther", "pantera", "lion", "leone", "tiger", "tigre", "lynx", "saber", "flatland prowler", "ridge stalker" },
+    ["panther"]     = { "panther", "pantera", "cougar", "lion", "leone", "tiger", "tigre", "saber", "shadowmaw" },
     ["lynx"]        = { "lynx", "lince", "cougar", "cat", "panther", "tiger" },
-    ["feather"]     = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird" },
-    ["piuma"]       = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird" },
+    ["owlbeast"]    = { "owlbeast", "gufigufo", "moonkin", "wildkin" },
+    ["bogstrok"]    = { "bogstrok", "fen strider", "umberfen", "sporebat", "marshfang" },
+    ["sporebat"]    = { "sporebat", "marshfang" },
+    ["feather"]     = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird", "arakkoa", "skettis" },
+    ["piuma"]       = { "harpy", "arpia", "vulture", "avvoltoio", "buzzard", "fire roc", "greater roc", "owlbeast", "gufigufo", "falcon", "eagle", "aquila", "bird", "arakkoa", "skettis" },
+}
+
+local FACTION_KEYWORDS = {
+    ["harpy"]       = { "harpy", "arpia", "witchwing", "windfury", "bloodfeather", "dustwind", "northspring" },
+    ["arpia"]       = { "harpy", "arpia", "witchwing", "windfury", "bloodfeather", "dustwind", "northspring" },
+    ["naga"]        = { "naga", "spitelash", "hatescale", "daggerspine", "wrathfin", "coilfang", "bloodscale", "darkcrest" },
+    ["satyr"]       = { "satyr", "satiro", "jadefire", "legashi", "xavian", "jaedenar" },
+    ["satiro"]      = { "satyr", "satiro", "jadefire", "legashi", "xavian", "jaedenar" },
+    ["quilboar"]    = { "quilboar", "verrospino", "razormane", "bristleback" },
+    ["centaur"]     = { "centaur", "centauro", "kolkar", "galak", "magram", "gelkis" },
+    ["centauro"]    = { "centaur", "centauro", "kolkar", "galak", "magram", "gelkis" },
+    ["gnoll"]       = { "gnoll", "shadowhide", "redridge", "riverpaw", "mudsnout", "rothide", "palemane" },
+    ["kobold"]      = { "kobold", "coboldo", "drywhisker", "goldtooth", "gravelsnout" },
+    ["coboldo"]     = { "kobold", "coboldo", "drywhisker", "goldtooth", "gravelsnout" },
+    ["trogg"]       = { "trogg", "stonesplinter", "gravel" },
+    ["troll"]       = { "troll", "witherbark", "bloodscalp", "skullsplitter", "smolderthorn", "vilebranch", "aman'i" },
+    ["ghoul"]       = { "ghoul", "rotting", "plagued", "flesh", "scourge", "flagello", "nightbane" },
+    ["skeleton"]    = { "skeleton", "scheletro", "skeletal", "rattlecage", "bone chewer" },
+    ["scheletro"]   = { "skeleton", "scheletro", "skeletal", "rattlecage", "bone chewer" },
+    ["wraith"]      = { "wraith", "spettro", "ghost", "fantasma" },
+    ["defias"]      = { "defias" },
+    ["syndicate"]   = { "syndicate", "sindacato" },
+    ["sindacato"]   = { "syndicate", "sindacato" },
+    ["witherbark"]  = { "witherbark" },
+    ["bloodscalp"]  = { "bloodscalp" },
+    ["skullsplitter"] = { "skullsplitter" },
+    ["smolderthorn"] = { "smolderthorn" },
+    ["vilebranch"]  = { "vilebranch" },
+    ["crushridge"]  = { "crushridge" },
+    ["dun garok"]   = { "dun garok" },
+    ["wastewander"] = { "wastewander" },
+    ["southsea"]    = { "southsea" },
+    ["venture"]     = { "venture" },
+    ["kurzen"]      = { "kurzen" },
+    ["scarlet"]     = { "scarlet", "scarlatt" },
+    ["scarlatt"]    = { "scarlet", "scarlatt" },
+    ["twilight"]    = { "twilight", "crepuscol" },
+    ["dark iron"]   = { "dark iron", "shadowforge" },
+    ["shadowhide"]  = { "shadowhide" },
+    ["blackrock"]   = { "blackrock" },
+    ["frostwolf"]   = { "frostwolf" },
+    ["stormpike"]   = { "stormpike" },
+    ["winterfall"]  = { "winterfall" },
+    ["timbermaw"]   = { "timbermaw", "deadwood" },
+    ["deadwood"]    = { "deadwood" },
+    ["jaedenar"]    = { "jaedenar" },
+    ["jadefire"]    = { "jadefire" },
+    ["arakkoa"]     = { "arakkoa", "skettis", "sethekk", "windtrader" },
+    ["elemental"]   = { "elemental", "elementale", "rumbler", "blazing", "voidwalker" },
+    ["elementale"]  = { "elemental", "elementale", "rumbler", "blazing", "voidwalker" },
+    ["ooze"]        = { "ooze", "slime", "melma" },
+}
+
+local QUEST_DROP_KEYWORD_MAP = {
+    { needle = "helcular",          beast = true,  pats = { "yeti", "hillsbrad yeti" } },
+    { needle = "salt flat venom",   beast = true,  pats = { "scorpid", "salty scorpid", "silithid" } },
+    { needle = "hardened tortoise", beast = true,  pats = { "turtle", "tortoise", "sparkleshell", "snapjaw" } },
+    { needle = "tortoise shell",    beast = true,  pats = { "turtle", "tortoise", "sparkleshell", "snapjaw" } },
+    { needle = "giant egg",         beast = true,  pats = { "roc", "fire roc", "searing roc", "owlbeast", "moonkin", "wildkin", "windroc", "buzzard", "vulture" } },
+    { needle = "uovo gigante",      beast = true,  pats = { "roc", "fire roc", "searing roc", "owlbeast", "moonkin", "wildkin", "windroc", "buzzard", "vulture" } },
+    { needle = "zesty clam",        beast = false, pats = { "murloc", "naga", "makrura", "crawler", "torn fin", "bluegill", "saltscale" } },
+    { needle = "clam meat",         beast = false, pats = { "murloc", "naga", "makrura", "crawler", "torn fin", "bluegill", "saltscale" } },
+    { needle = "singing crystal",   beast = true,  pats = { "basilisk", "basilisco", "crystalhide", "ironjaw" } },
+    { needle = "singing blue",      beast = true,  pats = { "basilisk", "basilisco", "crystalhide", "ironjaw" } },
+    { needle = "elixir of agony",   beast = false, pats = { "dun garok", "hillsbrad", "gray bear", "moss stalker", "torn fin", "murloc" } },
+    { needle = "elixir of suffering", beast = false, pats = { "gray bear", "moss stalker", "creeper", "torn fin", "murloc" } },
+    { needle = "sack of oats",      beast = false, pats = { "harvest" } },
+    { needle = "sack of barley",    beast = false, pats = { "harvest" } },
+    { needle = "bundle of hops",    beast = false, pats = { "harvest" } },
+    { needle = "okra",              beast = false, pats = { "harvest" } },
+    { needle = "water pouch",       beast = false, pats = { "wastewander" } },
 }
 
 local LOOT_DROP_NOUNS = {
@@ -390,7 +469,59 @@ local function SingularLootToken(w)
     return w
 end
 
-function FP:MatchesQuestLootMob(unit, lowerMobName, cleanObjText)
+function FP:ExtractQuestLootHints(qObj, qDesc)
+    local combined = ((type(qObj) == "string" and not (issecretvalue and issecretvalue(qObj))) and qObj or "")
+        .. " "
+        .. ((type(qDesc) == "string" and not (issecretvalue and issecretvalue(qDesc))) and qDesc or "")
+    local clean = string.lower(combined):gsub("[%p%c]", " ")
+    if clean:gsub("%s+", "") == "" then return nil end
+
+    local seen = {}
+    local hints = {}
+    local function AddHint(tok, isBeast)
+        if tok and tok ~= "" and not seen[tok] then
+            seen[tok] = true
+            hints[#hints + 1] = { key = tok, beast = isBeast and true or false }
+        end
+    end
+
+    for _, entry in ipairs(QUEST_DROP_KEYWORD_MAP) do
+        if clean:find(entry.needle, 1, true) then
+            for _, p in ipairs(entry.pats) do
+                AddHint(p, entry.beast)
+            end
+        end
+    end
+
+    for w in clean:gmatch("%S+") do
+        local s = SingularLootToken(w)
+        if ANIMAL_KEYWORDS[w] or ANIMAL_KEYWORDS[s] then
+            AddHint(w, true)
+        elseif FACTION_KEYWORDS[w] or FACTION_KEYWORDS[s] then
+            AddHint(w, false)
+        end
+    end
+
+    return (#hints > 0) and hints or nil
+end
+
+local function MatchPatternsForKeyword(lowerMobName, lowerType, pats, isBeast, keyWord)
+    if isBeast and lowerType and (IsHumanoidType(lowerType) or IsElementalType(lowerType)) then
+        return false
+    end
+    local isTurtleKeyword = (keyWord == "turtle" or keyWord == "tartaruga" or keyWord == "tortoise")
+    if isTurtleKeyword and (lowerMobName:find("crocolisk") or lowerMobName:find("coccodrillo")) then
+        return false
+    end
+    for _, p in ipairs(pats) do
+        if MobMatchesPattern(lowerMobName, p) then
+            return true
+        end
+    end
+    return false
+end
+
+function FP:MatchesQuestLootMob(unit, lowerMobName, cleanObjText, questHints)
     if type(lowerMobName) ~= "string" or lowerMobName == "" or type(cleanObjText) ~= "string" or cleanObjText == "" then
         return false
     end
@@ -421,28 +552,29 @@ function FP:MatchesQuestLootMob(unit, lowerMobName, cleanObjText)
         end
     end
 
-    -- 1. Creature / animal keyword match (e.g. "Turtle Meat" -> "Snapjaw", "Yeti Fur" -> "Hillsbrad Yeti")
-    for _, w in ipairs(subjectWords) do
-        local pats = ANIMAL_KEYWORDS[w] or ANIMAL_KEYWORDS[SingularLootToken(w)]
-        if pats then
-            -- Never highlight Humanoids/Elementals for beast drops like Turtle Meat or Lion Meat
-            local animalAllowed = (not lowerType) or (not IsHumanoidType(lowerType) and not IsElementalType(lowerType))
-            if animalAllowed then
-                local isTurtleKeyword = (w == "turtle" or w == "tartaruga" or w == "tortoise")
-                local isCrocolisk = isTurtleKeyword and (lowerMobName:find("crocolisk") or lowerMobName:find("coccodrillo"))
-                if not isCrocolisk then
-                    for _, p in ipairs(pats) do
-                        if MobMatchesPattern(lowerMobName, p) then
-                            return true
-                        end
-                    end
-                end
+    -- 1. Known Classic/TBC quest-drop phrase patterns (e.g. "Helcular's Rod", "Salt Flat Venom")
+    for _, entry in ipairs(QUEST_DROP_KEYWORD_MAP) do
+        if cleanText:find(entry.needle, 1, true) then
+            if MatchPatternsForKeyword(lowerMobName, lowerType, entry.pats, entry.beast, entry.needle) then
+                return true
             end
         end
     end
 
-    -- 2. If the objective has an explicit loot noun (e.g. "Bloodscalp Tusk", "Red Defias Bandana",
-    -- "Great Goretusk Snout", "Winterfall Spirit Beads"), check whether all subject words appear in the mob name
+    -- 2. Creature / animal / faction keyword match (e.g. "Turtle Meat" -> "Snapjaw", "Yeti Fur" -> "Hillsbrad Yeti")
+    for _, w in ipairs(subjectWords) do
+        local s = SingularLootToken(w)
+        local animalPats = ANIMAL_KEYWORDS[w] or ANIMAL_KEYWORDS[s]
+        if animalPats and MatchPatternsForKeyword(lowerMobName, lowerType, animalPats, true, s) then
+            return true
+        end
+        local factionPats = FACTION_KEYWORDS[w] or FACTION_KEYWORDS[s]
+        if factionPats and MatchPatternsForKeyword(lowerMobName, lowerType, factionPats, false, s) then
+            return true
+        end
+    end
+
+    -- 3. Subject word match when an explicit loot noun is present (e.g. "Bloodscalp Tusk", "Red Defias Bandana")
     if hasDropNoun and #subjectWords >= 1 then
         local allMatched = true
         for _, sw in ipairs(subjectWords) do
@@ -453,6 +585,18 @@ function FP:MatchesQuestLootMob(unit, lowerMobName, cleanObjText)
         end
         if allMatched then
             return true
+        end
+    end
+
+    -- 4. Quest Log description/summary hints (e.g. "from the scorpids in Shimmering Flats")
+    if type(questHints) == "table" then
+        for _, hint in ipairs(questHints) do
+            local key = hint.key
+            local s = SingularLootToken(key)
+            local pats = ANIMAL_KEYWORDS[key] or ANIMAL_KEYWORDS[s] or FACTION_KEYWORDS[key] or FACTION_KEYWORDS[s] or { key }
+            if MatchPatternsForKeyword(lowerMobName, lowerType, pats, hint.beast, s) then
+                return true
+            end
         end
     end
 

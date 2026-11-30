@@ -65,6 +65,10 @@ local tooltipVerifiedQuestIds = {}
 local tooltipVerifiedTitles = {}
 local tooltipVerifiedObjTexts = {}
 local runtimeMobRoleCache = {}
+local guidToMobName = {}
+local prevLootCounts = {}
+local lastEnemyTargetName = nil
+local lastEnemyTargetAt = 0
 local hasAnyIncompleteQuest = false
 local stepAction = nil
 local stepNpcLower = nil
@@ -384,16 +388,70 @@ local function IsQuestTooltipVerified(item)
     return false
 end
 
+local function CleanLootObjKey(objText)
+    if not Plain(objText) then return nil end
+    local s = string.lower(objText)
+    s = s:gsub("^%d+%s*/%s*%d+%s*", "")
+    s = s:gsub("^%d+%s+of%s+%d+%s*", "")
+    s = s:gsub("%s*:%s*%d+%s*/%s*%d+%s*$", "")
+    s = s:gsub("%s*%d+%s*/%s*%d+%s*$", "")
+    s = s:gsub("%s*%(.-%)%s*$", "")
+    s = s:gsub("[%p%c]", " "):gsub("%s+", " "):gsub("^%s*(.-)%s*$", "%1")
+    return (s ~= "") and s or nil
+end
+
+local function GetLearnedDropsDB()
+    local db = NexKitCharDB or NexusKitCharDB
+    if type(db) ~= "table" then return nil end
+    if type(db.learnedQuestDrops) ~= "table" then
+        db.learnedQuestDrops = {}
+    end
+    return db.learnedQuestDrops
+end
+
+local function LearnQuestDropMob(objText, lowerMobName)
+    local key = CleanLootObjKey(objText)
+    if not key or not Plain(lowerMobName) or lowerMobName == "" then return false end
+    local ldb = GetLearnedDropsDB()
+    if not ldb then return false end
+    -- Guard SavedVariables growth
+    local totalKeys = 0
+    for _ in pairs(ldb) do totalKeys = totalKeys + 1 end
+    if totalKeys > 400 and not ldb[key] then
+        local firstKey = next(ldb)
+        if firstKey then ldb[firstKey] = nil end
+    end
+    if type(ldb[key]) ~= "table" then
+        ldb[key] = {}
+    end
+    if not ldb[key][lowerMobName] then
+        ldb[key][lowerMobName] = true
+        return true
+    end
+    return false
+end
+
+local function IsLearnedQuestDropMob(objText, lowerMobName)
+    local key = CleanLootObjKey(objText)
+    if not key or not Plain(lowerMobName) or lowerMobName == "" then return false end
+    local ldb = GetLearnedDropsDB()
+    local entry = ldb and ldb[key]
+    return (type(entry) == "table" and entry[lowerMobName] == true) or false
+end
+
 local function MatchesObjTable(lowerName, list, unit, respectTooltipVerified)
     if not Plain(lowerName) or lowerName == "" or type(list) ~= "table" then
         return false, nil, nil
     end
     for _, item in ipairs(list) do
         if not (respectTooltipVerified and IsQuestTooltipVerified(item)) then
+            if item.role == "LOOT" and IsLearnedQuestDropMob(item.text, lowerName) then
+                return true, "LOOT", item.questTitle
+            end
             if UnitMatchesObjective(lowerName, item) then
                 return true, item.role, item.questTitle
             end
-            if item.role == "LOOT" and unit and FP.MatchesQuestLootMob and FP:MatchesQuestLootMob(unit, lowerName, item.text) then
+            if item.role == "LOOT" and unit and FP.MatchesQuestLootMob and FP:MatchesQuestLootMob(unit, lowerName, item.text, item.questHints) then
                 return true, "LOOT", item.questTitle
             end
         end
@@ -501,6 +559,7 @@ local function RebuildQuestLookup()
                 end
             end
 
+            local questHints = nil
             if isReady then
                 readyIds[qid] = true
                 readyQuestIds[qid] = cleanTitle
@@ -528,6 +587,21 @@ local function RebuildQuestLookup()
             else
                 incompleteQuestIds[qid] = cleanTitle
                 hasAnyIncompleteQuest = true
+                if GetQuestLogQuestText and FP.ExtractQuestLootHints then
+                    local qDesc, qObj = SafeCall(GetQuestLogQuestText)
+                    questHints = FP:ExtractQuestLootHints(qObj, qDesc)
+                end
+            end
+
+            local function TrackObjectiveProgress(objText, role, curCount)
+                if role ~= "LOOT" or not curCount then return end
+                local objKey = tostring(qid) .. ":" .. (CleanLootObjKey(objText) or objText)
+                local old = prevLootCounts[objKey]
+                local nowT = (GetTime and SafeCall(GetTime)) or 0
+                if old ~= nil and curCount > old and lastEnemyTargetName and (nowT - lastEnemyTargetAt) <= 10 then
+                    LearnQuestDropMob(objText, lastEnemyTargetName)
+                end
+                prevLootCounts[objKey] = curCount
             end
 
             local numLeader = (GetNumQuestLeaderBoards and SafeCall(GetNumQuestLeaderBoards)) or 0
@@ -545,15 +619,18 @@ local function RebuildQuestLookup()
                         local descLower = string.lower(desc)
                         local cur, max = desc:match("(%d+)%s*/%s*(%d+)")
                         local isCompleteText = desc:find("%(Complete%)") or desc:find("%(Completata%)") or desc:find("%(Fertig%)") or desc:find("%(Terminée%)")
-                        local counterDone = (cur and max and tonumber(cur) and tonumber(max) and tonumber(cur) >= tonumber(max))
+                        local nCur = cur and tonumber(cur)
+                        local counterDone = (cur and max and nCur and tonumber(max) and nCur >= tonumber(max))
                         local objDone = isReady or done == true or done == 1 or counterDone or (isCompleteText ~= nil)
                         local role = (objType == "item" and "LOOT") or "KILL"
+                        TrackObjectiveProgress(descLower, role, nCur)
                         if objDone then
                             finishedObjectives[#finishedObjectives + 1] = {
                                 questId = qid,
                                 questTitle = cleanTitle,
                                 text = descLower,
                                 role = role,
+                                questHints = (role == "LOOT") and questHints or nil,
                             }
                         else
                             unfinishedObjectives[#unfinishedObjectives + 1] = {
@@ -561,6 +638,7 @@ local function RebuildQuestLookup()
                                 questTitle = cleanTitle,
                                 text = descLower,
                                 role = role,
+                                questHints = (role == "LOOT") and questHints or nil,
                             }
                         end
                     end
@@ -572,17 +650,20 @@ local function RebuildQuestLookup()
                         if type(obj) == "table" and Plain(obj.text) and obj.text ~= "" then
                             local objLower = string.lower(obj.text)
                             local cur, max = objLower:match("(%d+)%s*/%s*(%d+)")
+                            local nCur = (type(obj.numFulfilled) == "number" and obj.numFulfilled) or (cur and tonumber(cur))
                             local counterDone = (cur and max and tonumber(cur) and tonumber(max) and tonumber(cur) >= tonumber(max))
                             local objDone = isReady or (obj.finished == true) or counterDone
                                 or (type(obj.numRequired) == "number" and obj.numRequired > 0
                                     and type(obj.numFulfilled) == "number" and obj.numFulfilled >= obj.numRequired)
                             local role = (obj.type == "item" and "LOOT") or "KILL"
+                            TrackObjectiveProgress(objLower, role, nCur)
                             if objDone then
                                 finishedObjectives[#finishedObjectives + 1] = {
                                     questId = qid,
                                     questTitle = cleanTitle,
                                     text = objLower,
                                     role = role,
+                                    questHints = (role == "LOOT") and questHints or nil,
                                 }
                             else
                                 unfinishedObjectives[#unfinishedObjectives + 1] = {
@@ -590,6 +671,7 @@ local function RebuildQuestLookup()
                                     questTitle = cleanTitle,
                                     text = objLower,
                                     role = role,
+                                    questHints = (role == "LOOT") and questHints or nil,
                                 }
                             end
                         end
@@ -1320,6 +1402,72 @@ local function SafeRegister(f, evt)
 end
 
 local eventFrame = CreateFrame("Frame")
+local function RememberUnitIdentity(unit, asEnemyTarget)
+    if not Plain(unit) or not (UnitExists and SafeCall(UnitExists, unit)) then return end
+    if SafeCall(UnitIsPlayer, unit) then return end
+    local rawName = UnitName and SafeCall(UnitName, unit)
+    if not Plain(rawName) or rawName == "" then return end
+    local lowerName = string.lower((rawName:gsub("^%s*(.-)%s*$", "%1")))
+    local guid = UnitGUID and SafeCall(UnitGUID, unit)
+    if Plain(guid) and guid ~= "" then
+        guidToMobName[guid] = lowerName
+    end
+    if asEnemyTarget and SafeCall(UnitCanAttack, "player", unit) == true then
+        lastEnemyTargetName = lowerName
+        lastEnemyTargetAt = (GetTime and SafeCall(GetTime)) or 0
+    end
+end
+
+local function InspectLootWindowSources()
+    if not (GetNumLootItems and GetLootSlotInfo) then return end
+    local num = SafeCall(GetNumLootItems) or 0
+    if not IsSafeNum(num) or num <= 0 then return end
+    local learnedAny = false
+    local fallbackMob = (lastEnemyTargetName and ((GetTime and SafeCall(GetTime) or 0) - lastEnemyTargetAt) <= 10) and lastEnemyTargetName or nil
+    for slot = 1, num do
+        local _, itemName, _, _, _, _, isQuestItem, lootQid = SafeCall(GetLootSlotInfo, slot)
+        local sourceName = fallbackMob
+        if GetLootSourceInfo then
+            local srcGuid = SafeCall(GetLootSourceInfo, slot)
+            if Plain(srcGuid) and guidToMobName[srcGuid] then
+                sourceName = guidToMobName[srcGuid]
+            end
+        end
+        if Plain(itemName) and itemName ~= "" and sourceName then
+            local lowerItem = string.lower((itemName:gsub("^%s*(.-)%s*$", "%1")))
+            for _, obj in ipairs(unfinishedObjectives) do
+                if obj.role == "LOOT" and obj.text then
+                    local objKey = CleanLootObjKey(obj.text)
+                    local matchesLoot = (objKey and (objKey == lowerItem or objKey:find(lowerItem, 1, true) or lowerItem:find(objKey, 1, true)))
+                        or (isQuestItem and lootQid and obj.questId == lootQid)
+                    if matchesLoot and LearnQuestDropMob(obj.text, sourceName) then
+                        learnedAny = true
+                    end
+                end
+            end
+        end
+    end
+    if learnedAny then
+        pcall(function() FP:RefreshHighlights() end)
+    end
+end
+
+local function LearnFromLootMessage(msg)
+    if not Plain(msg) or msg == "" or not lastEnemyTargetName then return end
+    if ((GetTime and SafeCall(GetTime) or 0) - lastEnemyTargetAt) > 10 then return end
+    local linkName = msg:match("|h%[([^%]]+)%]|h")
+    if not Plain(linkName) or linkName == "" then return end
+    local lowerItem = string.lower((linkName:gsub("^%s*(.-)%s*$", "%1")))
+    for _, obj in ipairs(unfinishedObjectives) do
+        if obj.role == "LOOT" and obj.text then
+            local objKey = CleanLootObjKey(obj.text)
+            if objKey and (objKey == lowerItem or objKey:find(lowerItem, 1, true) or lowerItem:find(objKey, 1, true)) then
+                LearnQuestDropMob(obj.text, lastEnemyTargetName)
+            end
+        end
+    end
+end
+
 SafeRegister(eventFrame, "PLAYER_LOGIN")
 SafeRegister(eventFrame, "PLAYER_ENTERING_WORLD")
 SafeRegister(eventFrame, "QUEST_LOG_UPDATE")
@@ -1330,9 +1478,12 @@ SafeRegister(eventFrame, "QUEST_WATCH_UPDATE")
 SafeRegister(eventFrame, "BAG_UPDATE_DELAYED")
 SafeRegister(eventFrame, "BAG_UPDATE")
 SafeRegister(eventFrame, "CHAT_MSG_LOOT")
+SafeRegister(eventFrame, "LOOT_OPENED")
+SafeRegister(eventFrame, "LOOT_READY")
 SafeRegister(eventFrame, "UNIT_INVENTORY_CHANGED")
 SafeRegister(eventFrame, "NAME_PLATE_UNIT_ADDED")
 SafeRegister(eventFrame, "NAME_PLATE_UNIT_REMOVED")
+SafeRegister(eventFrame, "UNIT_NAME_UPDATE")
 SafeRegister(eventFrame, "PLAYER_TARGET_CHANGED")
 SafeRegister(eventFrame, "PLAYER_SOFT_INTERACT_CHANGED")
 SafeRegister(eventFrame, "GOSSIP_SHOW")
@@ -1345,23 +1496,42 @@ SafeRegister(eventFrame, "UNIT_HEALTH")
 
 eventFrame:SetScript("OnEvent", function(_, event, unit)
     if event == "NAME_PLATE_UNIT_ADDED" then
+        RememberUnitIdentity(unit, false)
         pcall(UpdatePlateForUnit, unit)
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         if Plain(unit) and activePlates[unit] then
             HidePlateBadge(activePlates[unit])
             activePlates[unit] = nil
         end
+    elseif event == "UNIT_NAME_UPDATE" then
+        if Plain(unit) then
+            RememberUnitIdentity(unit, unit == "target")
+            if unit == "target" then
+                pcall(UpdateTargetBadge)
+            elseif unit:match("^nameplate%d+$") then
+                pcall(UpdatePlateForUnit, unit)
+            end
+        end
     elseif event == "PLAYER_TARGET_CHANGED" then
+        RememberUnitIdentity("target", true)
         pcall(UpdateTargetBadge)
         pcall(InspectInteractiveUnit, "target")
         pcall(UpdateAllNameplates)
     elseif event == "UNIT_HEALTH" then
-        if unit == "target" and SafeCall(UnitIsDead, "target") then
-            pcall(UpdateTargetBadge)
+        if unit == "target" then
+            RememberUnitIdentity("target", true)
+            if SafeCall(UnitIsDead, "target") then
+                pcall(UpdateTargetBadge)
+            end
         end
         return
+    elseif event == "LOOT_OPENED" or event == "LOOT_READY" then
+        pcall(InspectLootWindowSources)
+    elseif event == "CHAT_MSG_LOOT" then
+        pcall(LearnFromLootMessage, unit)
+        pcall(function() FP:RefreshHighlights() end)
     elseif event == "BAG_UPDATE_DELAYED" or event == "BAG_UPDATE" or event == "QUEST_WATCH_UPDATE"
-        or event == "CHAT_MSG_LOOT" or event == "UNIT_INVENTORY_CHANGED"
+        or event == "UNIT_INVENTORY_CHANGED"
     then
         pcall(function() FP:RefreshHighlights() end)
     elseif event == "PLAYER_REGEN_ENABLED" then
