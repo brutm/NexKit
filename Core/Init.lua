@@ -22,7 +22,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         v = GetAddOnMetadata(name, "Version") or GetAddOnMetadata("NexusKit", "Version") or GetAddOnMetadata("NexKit", "Version")
     end
-    return (v and v ~= "" and v ~= "@project-version@") and v or "0.3.7"
+    return (v and v ~= "" and v ~= "@project-version@") and v or "0.3.8"
 end
 
 FP.VERSION      = GetAddonVersion()

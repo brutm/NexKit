@@ -4132,6 +4132,7 @@ end
 local debugSeenErrors = {}
 local debugChatErrCount = 0
 local combatDebugState = {
+    autoEnabled = false,
     preSaved = false,
     preTimer = 0,
     inCombatArmed = false,
@@ -4227,7 +4228,7 @@ function FP:RecordCombatDebugError(source, errMsg)
         end
     end
 
-    if debugChatErrCount < 8 and FP.Print then
+    if combatDebugState.autoEnabled and debugChatErrCount < 8 and FP.Print then
         debugChatErrCount = debugChatErrCount + 1
         FP:Print(string.format("|cffff4444[NK-ERR]|r %s (combat=%s): %s", srcStr, tostring(inCbt), errStr))
     end
@@ -4823,13 +4824,13 @@ end
 local combatUnitAuraLog = {}
 
 function FP:RecordCombatSpellCastEvent(unit, castGUID, spellID)
-    if #combatUnitAuraLog >= 12 then return end
+    if not combatDebugState.autoEnabled or #combatUnitAuraLog >= 12 then return end
     combatUnitAuraLog[#combatUnitAuraLog + 1] = string.format("CAST(%s): sp=%s g=%s",
         tostring(unit), DebugRaw(spellID), DebugRaw(castGUID))
 end
 
 function FP:RecordCombatUnitAuraEvent(unit, updateInfo)
-    if #combatUnitAuraLog >= 8 then return end
+    if not combatDebugState.autoEnabled or #combatUnitAuraLog >= 8 then return end
     local infoDesc = DebugRaw(updateInfo)
     if type(updateInfo) == "table" then
         local okF, isFull = pcall(function() return updateInfo.isFullUpdate end)
@@ -4867,7 +4868,7 @@ end
 
 function FP:OnPartyDebugCombatStart()
     combatUnitAuraLog = {}
-    if not combatDebugState.autoCapturedOnce then
+    if combatDebugState.autoEnabled and not combatDebugState.autoCapturedOnce then
         combatDebugState.inCombatArmed = true
         combatDebugState.phase = 0
         combatDebugState.timer = 0
@@ -4879,6 +4880,7 @@ function FP:OnPartyDebugCombatEnd()
 end
 
 function FP:TickPartyCombatDebug(elapsed)
+    if not combatDebugState.autoEnabled then return end
     local inCbt = (InCombatLockdown and InCombatLockdown()) and true or false
     if inCbt then
         if combatDebugState.inCombatArmed then
@@ -4959,6 +4961,11 @@ SlashCmdList["NKPARTY"] = function(msg)
     if msg == "grid" or msg == "classic" then
         SLASH_NKGRID1 = "/nkgrid"
         SlashCmdList["NKGRID"](msg)
+    elseif msg == "log auto" then
+        combatDebugState.autoEnabled = not combatDebugState.autoEnabled
+        combatDebugState.preSaved = false
+        combatDebugState.autoCapturedOnce = false
+        FP:Print("Diagnostica combat automatica: " .. (combatDebugState.autoEnabled and "|cff00ff00ATTIVA|r" or "|cffffaa00DISATTIVA|r"))
     elseif msg == "log clear" or msg == "clearlog" then
         FP:ClearPartyAuraDebug()
     elseif msg == "log" then
