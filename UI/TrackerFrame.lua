@@ -1706,17 +1706,17 @@ local SETTINGS_CONTROLS = {
     },
     prof = {
         {
-            kind = "button", key = "openProfAdvisorBtn",
-            labelKey = "SETTING_PROF_OPEN", tipKey = "SETTING_PROF_OPEN_TIP", fallback = "Open Profession Advisor",
-            onClick = function()
-                if FP.ToggleProfessionAdvisor then FP:ToggleProfessionAdvisor() end
-            end,
-        },
-        {
             kind = "checkbox", key = "enableProfessionAdvisor", default = true,
             labelKey = "SETTING_PROF_ADVISOR", tipKey = "SETTING_PROF_ADVISOR_TIP", fallback = "Profession Skill Advisor",
             onChange = function()
                 if FP.RefreshProfessionAdvisor then FP:RefreshProfessionAdvisor() end
+            end,
+        },
+        {
+            kind = "button", key = "openProfAdvisorBtn",
+            labelKey = "SETTING_PROF_OPEN", tipKey = "SETTING_PROF_OPEN_TIP", fallback = "Open Profession Advisor",
+            onClick = function()
+                if FP.ToggleProfessionAdvisor then FP:ToggleProfessionAdvisor() end
             end,
         },
         {
