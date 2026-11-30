@@ -3343,7 +3343,7 @@ SafeRegisterEvent(evFrame, "SPELLS_CHANGED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
 
-evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
+evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
     local okEv, errEv = pcall(function()
         if event == "PLAYER_LOGIN" then
             HookBlizzardUnitFrames()
@@ -3431,7 +3431,6 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
                 UpdatePartyGrid()
             end
         elseif event == "UNIT_AURA" then
-            local arg2 = ...
             if arg1 then
                 if FP.RecordCombatUnitAuraEvent and InCombatLockdown and InCombatLockdown() then
                     pcall(FP.RecordCombatUnitAuraEvent, FP, arg1, arg2)
