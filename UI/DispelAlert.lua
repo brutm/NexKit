@@ -837,6 +837,64 @@ end
 -------------------------------------------------------------------------------
 -- Public API
 -------------------------------------------------------------------------------
+function FP:GetDispelAlertDebugInfo()
+    local dispelInfo = FP.GetPlayerDispelInfo and FP:GetPlayerDispelInfo() or nil
+    local schoolList = {}
+    if dispelInfo and dispelInfo.schools then
+        for sc, enabled in pairs(dispelInfo.schools) do
+            if enabled then schoolList[#schoolList + 1] = tostring(sc) end
+        end
+        table.sort(schoolList)
+    end
+    local matches = {}
+    local okScan, scanRes = pcall(ScanGroupDispellables)
+    if okScan and type(scanRes) == "table" then
+        matches = scanRes
+    end
+    local top = matches[1]
+    local topDesc = "none"
+    if top then
+        local dName = IsSafeStr(top.debuffName) and top.debuffName or (IsSecret(top.debuffName) and "SEC" or "?")
+        topDesc = string.format("%s:%s(%s,ver=%s)",
+            tostring(top.unit), dName, tostring(top.school), tostring(top.verifiedSchool))
+    end
+    local unitProbes = {}
+    local units = CollectTargetUnits()
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        for idx = 1, math.min(#units, 5) do
+            local u = units[idx]
+            local rCnt, hCnt = 0, 0
+            local rOk, hOk = true, true
+            for i = 1, 16 do
+                local okR, auraR = pcall(C_UnitAuras.GetAuraDataByIndex, u, i, "HARMFUL|RAID_PLAYER_DISPELLABLE")
+                if not okR then rOk = false break end
+                if type(auraR) ~= "table" then break end
+                rCnt = rCnt + 1
+            end
+            for i = 1, 16 do
+                local okH, auraH = pcall(C_UnitAuras.GetAuraDataByIndex, u, i, "HARMFUL")
+                if not okH then hOk = false break end
+                if type(auraH) ~= "table" then break end
+                hCnt = hCnt + 1
+            end
+            unitProbes[#unitProbes + 1] = string.format("%s[rd=%s:%d,h=%s:%d]",
+                u, rOk and "ok" or "ERR", rCnt, hOk and "ok" or "ERR", hCnt)
+        end
+    end
+    return {
+        enabled = IsDispelAlertEnabled(),
+        locked = IsDispelAlertLocked(),
+        shown = alertFrame:IsShown() and true or false,
+        canDispelAny = dispelInfo and dispelInfo.canDispelAny and true or false,
+        schools = table.concat(schoolList, ","),
+        scanOk = okScan,
+        scanErr = (not okScan) and tostring(scanRes) or nil,
+        matchCount = #matches,
+        topDesc = topDesc,
+        unitProbes = table.concat(unitProbes, " "),
+    }
+end
+
 function FP:RefreshDispelAlert()
     if self.InvalidateDispelCache then self:InvalidateDispelCache() end
     UpdateDispelAlert()
@@ -938,7 +996,10 @@ ev:SetScript("OnEvent", function(_, event, unit)
             return
         end
     end
-    pcall(UpdateDispelAlert)
+    local okEv, errEv = pcall(UpdateDispelAlert)
+    if not okEv and FP.RecordCombatDebugError then
+        FP:RecordCombatDebugError("DispelAlert:" .. tostring(event), errEv)
+    end
 end)
 
 local tickerAccum = 0
@@ -953,6 +1014,9 @@ ev:SetScript("OnUpdate", function(_, elapsed)
     local interval = hasActive and 0.15 or 0.45
     if tickerAccum >= interval then
         tickerAccum = 0
-        pcall(UpdateDispelAlert)
+        local okTick, errTick = pcall(UpdateDispelAlert)
+        if not okTick and FP.RecordCombatDebugError then
+            FP:RecordCombatDebugError("DispelAlert:Tick", errTick)
+        end
     end
 end)

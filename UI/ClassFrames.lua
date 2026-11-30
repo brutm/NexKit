@@ -3343,7 +3343,7 @@ SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
 
 evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
-    pcall(function()
+    local okEv, errEv = pcall(function()
         if event == "PLAYER_LOGIN" then
             HookBlizzardUnitFrames()
             RefreshAllGridDispelBindings()
@@ -3355,6 +3355,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
                 gridMover.nkDragging = false
                 gridMover:Hide()
             end
+            if FP.OnPartyDebugCombatStart then FP:OnPartyDebugCombatStart() end
         elseif event == "PLAYER_REGEN_ENABLED" then
             RefreshAllGridDispelBindings()
             if FP.RefreshPartyGridLock then FP:RefreshPartyGridLock() end
@@ -3362,6 +3363,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
                 pendingCombatGridSync = false
                 UpdateAllPartyMembers()
             end
+            if FP.OnPartyDebugCombatEnd then FP:OnPartyDebugCombatEnd() end
         elseif event == "SPELLS_CHANGED" then
             RefreshAllGridDispelBindings()
         elseif event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED"
@@ -3446,11 +3448,17 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, ...)
             end
         end
     end)
+    if not okEv and FP.RecordCombatDebugError then
+        FP:RecordCombatDebugError("evFrame:" .. tostring(event), errEv)
+    end
 end)
 
 -- Lightweight polling ticker while in party (refreshes party frames every 0.25s so class info, colors, portraits, range, and auras are NEVER delayed or lost, including during combat)
 local partyElapsed = 0
 evFrame:SetScript("OnUpdate", function(self, elapsed)
+    if FP.TickPartyCombatDebug then
+        FP:TickPartyCombatDebug(elapsed or 0)
+    end
     partyElapsed = partyElapsed + (elapsed or 0)
     if partyElapsed >= 0.25 then
         partyElapsed = 0
@@ -3460,7 +3468,10 @@ evFrame:SetScript("OnUpdate", function(self, elapsed)
                 or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
             local showSolo = GetSettings().gridPartyShowSolo == true
             if inGroup or showSolo then
-                pcall(UpdateAllPartyMembers)
+                local okUp, errUp = pcall(UpdateAllPartyMembers)
+                if not okUp and FP.RecordCombatDebugError then
+                    FP:RecordCombatDebugError("UpdateAllPartyMembers", errUp)
+                end
             end
         end
     end
@@ -3514,6 +3525,461 @@ function FP:SetPartyGridScale(scale)
     end
 end
 
+local debugSeenErrors = {}
+local debugChatErrCount = 0
+local combatDebugState = {
+    preSaved = false,
+    preTimer = 0,
+    inCombatArmed = false,
+    phase = 0,
+    timer = 0,
+    autoCapturedOnce = false,
+}
+
+local function GetDebugDB()
+    return NexKitDB or NexusKitDB
+end
+
+local function DebugRaw(val)
+    if val == nil then return "nil" end
+    if IsSecretVal(val) then
+        return "SEC:" .. type(val)
+    end
+    local t = type(val)
+    if t == "string" then
+        if #val > 28 then
+            return val:sub(1, 28) .. ".."
+        end
+        return val
+    elseif t == "boolean" or t == "number" then
+        return tostring(val)
+    end
+    return t
+end
+
+local function DebugTex(tex)
+    if not tex or not tex.GetTexture then return "nil" end
+    local ok, val = pcall(tex.GetTexture, tex)
+    if not ok then return "ERR" end
+    return DebugRaw(val)
+end
+
+local function ProbeAuraFilterCount(unit, auraFilter)
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then
+        return "noAPI"
+    end
+    local cnt = 0
+    for i = 1, 40 do
+        local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, auraFilter)
+        if not ok then
+            return string.format("ERR(%d:%s)", i, tostring(aura):sub(1, 32))
+        end
+        if type(aura) ~= "table" then break end
+        cnt = cnt + 1
+    end
+    return tostring(cnt)
+end
+
+local function ProbeFilteredOut(unit, rawInstId, auraFilter)
+    if not (C_UnitAuras and C_UnitAuras.IsAuraFilteredOutByInstanceID) then
+        return "noAPI"
+    end
+    if rawInstId == nil then return "nilId" end
+    local ok, res = pcall(C_UnitAuras.IsAuraFilteredOutByInstanceID, unit, rawInstId, auraFilter)
+    if not ok then return "ERR" end
+    return DebugRaw(res)
+end
+
+local function ProbeLegacyCount(fn, unit)
+    if not fn then return "noAPI" end
+    local cnt = 0
+    for i = 1, 40 do
+        local ok, name = pcall(fn, unit, i)
+        if not ok then return "ERR" end
+        if not name then break end
+        cnt = cnt + 1
+    end
+    return tostring(cnt)
+end
+
+function FP:RecordCombatDebugError(source, errMsg)
+    local srcStr = tostring(source or "?")
+    local errStr = tostring(errMsg or "unknown")
+    local key = srcStr .. "|" .. errStr
+    if debugSeenErrors[key] then return end
+    debugSeenErrors[key] = true
+
+    local inCbt = (InCombatLockdown and InCombatLockdown()) and true or false
+    local ts = (date and date("%H:%M:%S")) or "00:00:00"
+    local gt = string.format("%.1f", (GetTime and GetTime()) or 0)
+
+    local db = GetDebugDB()
+    if type(db) == "table" then
+        db.combatDebugErrors = db.combatDebugErrors or {}
+        local errs = db.combatDebugErrors
+        errs[#errs + 1] = { ts = ts, gt = gt, combat = inCbt, src = srcStr, err = errStr }
+        while #errs > 30 do
+            table.remove(errs, 1)
+        end
+    end
+
+    if debugChatErrCount < 8 and FP.Print then
+        debugChatErrCount = debugChatErrCount + 1
+        FP:Print(string.format("|cffff4444[NK-ERR]|r %s (combat=%s): %s", srcStr, tostring(inCbt), errStr))
+    end
+end
+
+local function AppendUnitDebugLines(lines, unit, btn)
+    local okE, rawEx = pcall(UnitExists, unit)
+    local exists = okE and SafeBoolean(rawEx, false) == true
+    local okC, rawConn = pcall(UnitIsConnected, unit)
+    local okD, rawDead = pcall(UnitIsDeadOrGhost, unit)
+    local okG, rawGuid = pcall(UnitGUID, unit)
+    local okN, rawName = pcall(UnitName, unit)
+
+    lines[#lines + 1] = string.format(
+        "UNIT %s: ex=%s conn=%s dead=%s guid=%s name=%s lastG=%s lastN=%s",
+        tostring(unit),
+        tostring(exists),
+        okC and DebugRaw(rawConn) or "ERR",
+        okD and DebugRaw(rawDead) or "ERR",
+        okG and DebugRaw(rawGuid) or "ERR",
+        okN and DebugRaw(rawName) or "ERR",
+        tostring(lastGuidByUnit[unit]),
+        tostring(lastNameByUnit[unit])
+    )
+    if not exists then return end
+
+    if btn then
+        local bInfo = {}
+        for b = 1, 3 do
+            local sb = btn.buffSlots and btn.buffSlots[b]
+            bInfo[#bInfo + 1] = string.format("b%d=%s/%s(%s)",
+                b,
+                sb and tostring(sb:IsShown() and true or false) or "-",
+                sb and tostring(sb:IsVisible() and true or false) or "-",
+                DebugTex(sb and sb.icon))
+        end
+        local dInfo = {}
+        for d = 1, 2 do
+            local sd = btn.debuffSlots and btn.debuffSlots[d]
+            dInfo[#dInfo + 1] = string.format("d%d=%s/%s(%s)",
+                d,
+                sd and tostring(sd:IsShown() and true or false) or "-",
+                sd and tostring(sd:IsVisible() and true or false) or "-",
+                DebugTex(sd and sd.icon))
+        end
+        local secLayersShown = 0
+        if btn.secretDispelLayers then
+            for dl = 1, #btn.secretDispelLayers do
+                if btn.secretDispelLayers[dl]:IsShown() then
+                    secLayersShown = secLayersShown + 1
+                end
+            end
+        end
+        local okNmTxt, nmTxt = pcall(function() return btn.nameText and btn.nameText:GetText() end)
+        local okHpTxt, hpTxt = pcall(function() return btn.hpText and btn.hpText:GetText() end)
+        lines[#lines + 1] = string.format(
+            "  UI: btn=%s/%s a=%.2f nm=%s hp=%s | %s | %s | dispB=%s secL=%d",
+            tostring(btn:IsShown() and true or false),
+            tostring(btn:IsVisible() and true or false),
+            tonumber(btn:GetAlpha() or 0) or 0,
+            okNmTxt and DebugRaw(nmTxt) or "ERR",
+            okHpTxt and DebugRaw(hpTxt) or "ERR",
+            table.concat(bInfo, " "),
+            table.concat(dInfo, " "),
+            tostring(btn.dispelBorder and btn.dispelBorder:IsShown() or false),
+            secLayersShown
+        )
+    end
+
+    -- Raw filter counts
+    lines[#lines + 1] = string.format(
+        "  FILT_BUFF: BIG=%s EXT=%s PLR_RAID=%s RAID_CBT=%s IMP=%s PLR=%s HELP=%s | UnitBuff=%s",
+        ProbeAuraFilterCount(unit, "HELPFUL|BIG_DEFENSIVE"),
+        ProbeAuraFilterCount(unit, "HELPFUL|EXTERNAL_DEFENSIVE"),
+        ProbeAuraFilterCount(unit, "HELPFUL|PLAYER|RAID_IN_COMBAT"),
+        ProbeAuraFilterCount(unit, "HELPFUL|RAID_IN_COMBAT"),
+        ProbeAuraFilterCount(unit, "HELPFUL|IMPORTANT"),
+        ProbeAuraFilterCount(unit, "HELPFUL|PLAYER"),
+        ProbeAuraFilterCount(unit, "HELPFUL"),
+        ProbeLegacyCount(UnitBuff, unit)
+    )
+
+    local slotsOk, slotCount = "noAPI", 0
+    if C_UnitAuras and C_UnitAuras.GetAuraSlots then
+        local okS, tok, s1 = pcall(C_UnitAuras.GetAuraSlots, unit, "HELPFUL")
+        if okS then
+            local allS = { C_UnitAuras.GetAuraSlots(unit, "HELPFUL") }
+            slotsOk = string.format("tok=%s,n=%d", DebugRaw(tok), math.max(0, #allS - 1))
+        else
+            slotsOk = "ERR:" .. tostring(tok):sub(1, 24)
+        end
+    end
+
+    local okGB, unitBuffs = pcall(GetPartyUnitBuffs, unit)
+    if okGB and type(unitBuffs) == "table" then
+        local bSum = {}
+        for idx = 1, math.min(#unitBuffs, 3) do
+            local e = unitBuffs[idx]
+            bSum[#bSum + 1] = string.format("[%d:%s/%s/p=%s/%s/ic=%s/mine=%s/d=%s]",
+                idx, tostring(e.auraFilter), tostring(e.dbmCat), tostring(e.priority),
+                DebugRaw(e.readableName or e.name), DebugRaw(e.rawIcon), tostring(e.isVerifiedMine), tostring(e.duration))
+        end
+        lines[#lines + 1] = string.format("  GET_BUFFS(cnt=%d, slots=%s): %s",
+            #unitBuffs, slotsOk, (#bSum > 0) and table.concat(bSum, " ") or "EMPTY")
+    else
+        lines[#lines + 1] = string.format("  GET_BUFFS ERROR (slots=%s): %s", slotsOk, tostring(unitBuffs))
+    end
+
+    -- Inspect first 6 raw HELPFUL auras directly
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        local liveGuid = SafeUnitGUID(unit)
+        local liveName = SafeUnitName(unit)
+        local guidKey = liveGuid or lastGuidByUnit[unit] or (liveName and lastGuidByName[liveName]) or unit
+        local unitMeta = guidKey and knownAuraMetaByUnit[guidKey]
+        for i = 1, 6 do
+            local okA, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
+            if not okA then
+                lines[#lines + 1] = string.format("    RAW_HELP#%d: ERR(%s)", i, tostring(aura))
+                break
+            end
+            if type(aura) ~= "table" then break end
+            local f = SafeReadBuffAura(aura, unit)
+            local instKey = IsAccessibleVal(f.rawInstanceID) and f.rawInstanceID or nil
+            local cached = unitMeta and instKey and unitMeta[instKey]
+            local cacheTag = cached and (cached.ignored and "ign" or ("p=" .. tostring(cached.prio))) or "none"
+            local fBig = ProbeFilteredOut(unit, f.rawInstanceID, "HELPFUL|BIG_DEFENSIVE")
+            local fImp = ProbeFilteredOut(unit, f.rawInstanceID, "HELPFUL|IMPORTANT")
+            local fPlr = ProbeFilteredOut(unit, f.rawInstanceID, "HELPFUL|PLAYER")
+            lines[#lines + 1] = string.format(
+                "    RAW_HELP#%d: nm=%s ic=%s inst=%s sp=%s dur=%s src=%s plrV=%s filtOut[B=%s,I=%s,P=%s] cache=%s",
+                i,
+                DebugRaw(f.readableName),
+                DebugRaw(f.rawIcon),
+                DebugRaw(f.rawInstanceID),
+                DebugRaw(f.spellId),
+                tostring(f.duration),
+                DebugRaw(f.source),
+                tostring(f.playerVerified),
+                fBig, fImp, fPlr, cacheTag
+            )
+        end
+    end
+
+    -- Debuffs & Dispel probes
+    local okGD, unitDebs = pcall(GetPartyUnitDebuffs, unit)
+    local debSummary = "EMPTY"
+    if okGD and type(unitDebs) == "table" and #unitDebs > 0 then
+        local dList = {}
+        for idx = 1, math.min(#unitDebs, 3) do
+            local d = unitDebs[idx]
+            dList[#dList + 1] = string.format("[%s/dis=%s/ver=%s/can=%s/sc=%s]",
+                DebugRaw(d.name), tostring(d.dispelType), tostring(d.dispelTypeVerified),
+                tostring(d.canDispel), tostring(d.secretColorObj ~= nil))
+        end
+        debSummary = table.concat(dList, " ")
+    elseif not okGD then
+        debSummary = "ERR:" .. tostring(unitDebs)
+    end
+    lines[#lines + 1] = string.format(
+        "  DEBUFFS: RAID_DISP=%s HARMFUL=%s UnitDebuff=%s | GET_DEB(cnt=%s): %s",
+        ProbeAuraFilterCount(unit, "HARMFUL|RAID_PLAYER_DISPELLABLE"),
+        ProbeAuraFilterCount(unit, "HARMFUL"),
+        ProbeLegacyCount(UnitDebuff, unit),
+        okGD and tostring(#unitDebs) or "ERR",
+        debSummary
+    )
+
+    if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+        local dispels = GetPlayerDispelCapabilities()
+        for i = 1, 4 do
+            local okD, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL")
+            if not okD or type(aura) ~= "table" then break end
+            local f = SafeReadDebuffAura(unit, aura)
+            local probeSt, probeSc, probeCol = "noFn", nil, nil
+            if FP.ProbeAuraDispelColor then
+                probeSt, probeSc, probeCol = FP:ProbeAuraDispelColor(unit, f.rawInstanceID, dispels)
+            end
+            local fDisp = ProbeFilteredOut(unit, f.rawInstanceID, "HARMFUL|RAID_PLAYER_DISPELLABLE")
+            local knownMap = FP.nkKnownDebuffSchools
+            local cachedSc = f.safeInstanceID and knownMap and knownMap[f.safeInstanceID]
+            lines[#lines + 1] = string.format(
+                "    RAW_HARM#%d: nm=%s ic=%s inst=%s dis=%s sec=%s probe=(%s,%s,col=%s) filtDispOut=%s cacheSc=%s",
+                i, DebugRaw(f.safeName), DebugRaw(f.rawIcon), DebugRaw(f.rawInstanceID),
+                DebugRaw(f.safeType), tostring(f.dispelIsSecret),
+                tostring(probeSt), tostring(probeSc), tostring(probeCol ~= nil),
+                fDisp, tostring(cachedSc)
+            )
+        end
+    end
+end
+
+function FP:BuildPartyAuraDebugLines(tag)
+    local lines = {}
+    local inCbt = (InCombatLockdown and InCombatLockdown()) and true or false
+    local ts = (date and date("%H:%M:%S")) or "00:00:00"
+    local gt = string.format("%.1f", (GetTime and GetTime()) or 0)
+    local bVer, bNum = (GetBuildInfo and GetBuildInfo()) or "?", "?"
+    lines[#lines + 1] = string.format("=== NK_PARTY_LOG tag=%s time=%s gt=%s combat=%s build=%s(%s) ===",
+        tostring(tag or "MANUAL"), ts, gt, tostring(inCbt), tostring(bVer), tostring(bNum))
+
+    local secAuras = "noAPI"
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local okS, sVal = pcall(C_Secrets.ShouldAurasBeSecret)
+        secAuras = okS and DebugRaw(sVal) or ("ERR:" .. tostring(sVal))
+    end
+    local s = GetSettings()
+    local pmf1 = _G["PartyMemberFrame1"]
+    lines[#lines + 1] = string.format(
+        "FLAGS: enabled=%s grid=%s solo=%s secAuras=%s gridShown=%s/%s pmf1Shown=%s pendSync=%s drv=%s",
+        tostring(IsClassFeaturesEnabled()),
+        tostring(IsGridPartyEnabled()),
+        tostring(s.gridPartyShowSolo == true),
+        secAuras,
+        tostring(gridContainer and gridContainer:IsShown() or false),
+        tostring(gridContainer and gridContainer:IsVisible() or false),
+        tostring(pmf1 and pmf1:IsShown() or false),
+        tostring(pendingCombatGridSync),
+        tostring(gridDriversActive)
+    )
+
+    local dispels = GetPlayerDispelCapabilities()
+    local capKeys = {}
+    for k, v in pairs(dispels or {}) do
+        if v then capKeys[#capKeys + 1] = tostring(k) end
+    end
+    table.sort(capKeys)
+    if FP.GetDispelAlertDebugInfo then
+        local da = FP:GetDispelAlertDebugInfo()
+        lines[#lines + 1] = string.format(
+            "DISPEL_ALERT: caps=[%s] en=%s lock=%s shown=%s canAny=%s sch=[%s] scanOk=%s matches=%d top=%s probes={%s}",
+            table.concat(capKeys, ","), tostring(da.enabled), tostring(da.locked), tostring(da.shown),
+            tostring(da.canDispelAny), tostring(da.schools), tostring(da.scanOk),
+            da.matchCount or 0, tostring(da.topDesc), tostring(da.unitProbes)
+        )
+        if da.scanErr then
+            lines[#lines + 1] = "  DISPEL_ALERT_ERR: " .. tostring(da.scanErr)
+        end
+    else
+        lines[#lines + 1] = "DISPEL_ALERT: caps=[" .. table.concat(capKeys, ",") .. "] helper=missing"
+    end
+
+    local db = GetDebugDB()
+    local errs = type(db) == "table" and db.combatDebugErrors or nil
+    lines[#lines + 1] = "ERRORS recorded=" .. tostring(errs and #errs or 0)
+    if errs and #errs > 0 then
+        for idx = math.max(1, #errs - 2), #errs do
+            local er = errs[idx]
+            lines[#lines + 1] = string.format("  ERR#%d [%s combat=%s] %s: %s",
+                idx, tostring(er.ts), tostring(er.combat), tostring(er.src), tostring(er.err))
+        end
+    end
+
+    for idx, u in ipairs(GRID_UNITS) do
+        local btn = gridMembers[idx]
+        if idx <= 2 or SafeUnitExists(u) then
+            AppendUnitDebugLines(lines, u, btn)
+        end
+    end
+    return lines
+end
+
+function FP:DumpPartyAuraDebug(tag, printToChat)
+    local lines = self:BuildPartyAuraDebugLines(tag)
+    local db = GetDebugDB()
+    if type(db) == "table" then
+        local entry = {
+            tag = tostring(tag or "MANUAL"),
+            ts = (date and date("%H:%M:%S")) or "00:00:00",
+            gt = string.format("%.1f", (GetTime and GetTime()) or 0),
+            combat = (InCombatLockdown and InCombatLockdown()) and true or false,
+            lines = lines,
+        }
+        if tag == "PRE_COMBAT" then
+            db.combatDebugPre = entry
+        else
+            db.combatDebugLog = db.combatDebugLog or {}
+            db.combatDebugLog[#db.combatDebugLog + 1] = entry
+            while #db.combatDebugLog > 8 do
+                table.remove(db.combatDebugLog, 1)
+            end
+        end
+    end
+
+    if printToChat and FP.Print then
+        for _, ln in ipairs(lines) do
+            FP:Print("|cff99ddff" .. ln .. "|r")
+        end
+        FP:Print("|cff00ff96[NK-LOG]|r Salvato in NexusKitDB.combatDebugLog (fai |cffffff00/reload|r dopo i test per scrivere su disco).")
+    end
+    return lines
+end
+
+function FP:OnPartyDebugCombatStart()
+    if not combatDebugState.autoCapturedOnce then
+        combatDebugState.inCombatArmed = true
+        combatDebugState.phase = 0
+        combatDebugState.timer = 0
+    end
+end
+
+function FP:OnPartyDebugCombatEnd()
+    combatDebugState.inCombatArmed = false
+end
+
+function FP:TickPartyCombatDebug(elapsed)
+    local inCbt = (InCombatLockdown and InCombatLockdown()) and true or false
+    if inCbt then
+        if combatDebugState.inCombatArmed then
+            combatDebugState.timer = combatDebugState.timer + elapsed
+            if combatDebugState.phase == 0 and combatDebugState.timer >= 0.35 then
+                combatDebugState.phase = 1
+                pcall(FP.DumpPartyAuraDebug, FP, "AUTO_COMBAT_0.35s", false)
+            elseif combatDebugState.phase == 1 and combatDebugState.timer >= 1.60 then
+                combatDebugState.phase = 2
+                combatDebugState.inCombatArmed = false
+                combatDebugState.autoCapturedOnce = true
+                pcall(FP.DumpPartyAuraDebug, FP, "AUTO_COMBAT_1.6s", false)
+                if FP.Print then
+                    FP:Print("|cff00ff96[NK-LOG]|r Snapshot combat catturato! Digita |cffffff00/nkparty log|r o |cffffff00/reload|r per analizzarlo.")
+                end
+            end
+        end
+    elseif not combatDebugState.preSaved and IsClassFeaturesEnabled() then
+        local inGrp = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
+            or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
+            or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
+        if inGrp or (GetSettings().gridPartyShowSolo == true) then
+            combatDebugState.preTimer = combatDebugState.preTimer + elapsed
+            if combatDebugState.preTimer >= 1.5 then
+                combatDebugState.preSaved = true
+                pcall(FP.DumpPartyAuraDebug, FP, "PRE_COMBAT", false)
+            end
+        end
+    end
+end
+
+function FP:ClearPartyAuraDebug()
+    debugSeenErrors = {}
+    debugChatErrCount = 0
+    combatDebugState.preSaved = false
+    combatDebugState.preTimer = 0
+    combatDebugState.inCombatArmed = false
+    combatDebugState.phase = 0
+    combatDebugState.timer = 0
+    combatDebugState.autoCapturedOnce = false
+    local db = GetDebugDB()
+    if type(db) == "table" then
+        db.combatDebugLog = nil
+        db.combatDebugPre = nil
+        db.combatDebugErrors = nil
+    end
+    if FP.Print then
+        FP:Print("|cff00ff96[NK-LOG]|r Log combat azzerati e riarmati per il prossimo pull.")
+    end
+end
+
 function FP:DumpPartyStatus()
     local enabled = IsClassFeaturesEnabled()
     local gridEnabled = IsGridPartyEnabled()
@@ -3546,9 +4012,13 @@ SlashCmdList["NKPARTY"] = function(msg)
     if msg == "grid" or msg == "classic" then
         SLASH_NKGRID1 = "/nkgrid"
         SlashCmdList["NKGRID"](msg)
+    elseif msg == "log clear" or msg == "clearlog" then
+        FP:ClearPartyAuraDebug()
+    elseif msg == "log" then
+        FP:DumpPartyAuraDebug("MANUAL", true)
     else
         FP:DumpPartyStatus()
-        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (alterna Griglia/Classico), |cff00ff96/nkgrid unlock|r (sblocca per spostare), |cff00ff96/nkgrid solo|r (test da solo)")
+        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (Griglia/Classico), |cff00ff96/nkgrid unlock|r, |cff00ff96/nkgrid solo|r, |cff00ff96/nkparty log|r (diagnostica buff/dispel)")
     end
 end
 
@@ -3568,6 +4038,10 @@ SlashCmdList["NKGRID"] = function(msg)
         s.gridPartyShowSolo = not (s.gridPartyShowSolo == true)
         FP:Print("Griglia Party (Anteprima Solo): " .. (s.gridPartyShowSolo and "|cff00ff00ATTIVA|r" or "|cffff0000DISATTIVA|r"))
         UpdateAllPartyMembers()
+    elseif msg == "log clear" then
+        FP:ClearPartyAuraDebug()
+    elseif msg == "log" then
+        FP:DumpPartyAuraDebug("MANUAL", true)
     elseif msg == "classic" then
         s.useGridPartyFrames = false
         FP:Print("Stile Party: |cffffaa00CLASSICO BLIZZARD|r")
