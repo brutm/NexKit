@@ -1276,12 +1276,8 @@ local function PositionFrameOverTarget(frame, hostFrame, targetRegion, parentWin
     local safeTargetLvl = IsSafeNum(tLvl) and tLvl or (IsSafeNum(wLvl) and (wLvl + 2) or 1)
     local lvl = math.max(minLevel or 24, safeTargetLvl + (levelOffset or 22), 45)
 
-    if hostFrame ~= UIParent then
-        hostFrame:SetFrameStrata(strata)
-        hostFrame:SetFrameLevel(math.max(1, lvl - 5))
-        if not hostFrame:IsShown() then
-            hostFrame:Show()
-        end
+    if hostFrame ~= UIParent and not hostFrame:IsShown() then
+        hostFrame:Show()
     end
 
     frame:SetFrameStrata(strata)
@@ -1421,7 +1417,8 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     if ov.badgeBg then ov.badgeBg:Hide() end
 
     local currentStrata = (ov.GetFrameStrata and ov:GetFrameStrata()) or "HIGH"
-    local currentLevel = (ov.GetFrameLevel and ov:GetFrameLevel()) or 45
+    local rawLevel = (ov.GetFrameLevel and ov:GetFrameLevel()) or 45
+    local currentLevel = IsSafeNum(rawLevel) and math.max(45, rawLevel) or 45
 
     if filterKey and not DoesBagItemMatchFilter(filterKey, recent, skillInfo, keepInfo, isTracked) then
         ApplyDimSlotOverlay(ov, (ov.itemID ~= nil or ov.itemName ~= nil))
@@ -1497,6 +1494,8 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     if ov.trackBtn then
         if showBtn and (ov.itemID or ov.itemName) then
             ApplyTrackButtonVisual(ov)
+            ov.trackBtn:SetAlpha(1)
+            if ov.trackBtn.symbol then ov.trackBtn.symbol:Show() end
             ov.trackBtn:SetFrameStrata(currentStrata)
             ov.trackBtn:SetFrameLevel(currentLevel + 20)
             ov.shouldShowBtn = true
@@ -1518,6 +1517,7 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
     host:SetAllPoints(UIParent)
     host:EnableMouse(false)
     host:SetFrameStrata("HIGH")
+    host:SetFrameLevel(1)
     OVERLAY_HOST_SKIP_SET[host] = true
     host.accum = 0
     host:SetScript("OnUpdate", function(self, elapsed)
@@ -5509,13 +5509,15 @@ function FP:PrintReagentDiagnostics()
     end
 
     local bagUsed = 0
+    local bagBtnsShown = 0
     local bagOccluded = 0
     for _, ov in ipairs(bagOvPool) do
         if ov and ov:IsShown() then bagUsed = bagUsed + 1 end
+        if ov and ov.trackBtn and ov.trackBtn:IsShown() then bagBtnsShown = bagBtnsShown + 1 end
         if ov and ov.hiddenByOcclusion then bagOccluded = bagOccluded + 1 end
     end
-    p(string.format("  bagOverlays=%d occluded=%d hostShown=%s legendShown=%s legendOccluded=%s",
-        bagUsed, bagOccluded, tostring(bagOverlayHost:IsShown()),
+    p(string.format("  bagOverlays=%d btnsShown=%d occluded=%d hostShown=%s legendShown=%s legendOccluded=%s",
+        bagUsed, bagBtnsShown, bagOccluded, tostring(bagOverlayHost:IsShown()),
         tostring(bagLegend and bagLegend:IsShown() or false),
         tostring(bagLegend and bagLegend.hiddenByOcclusion or false)))
     if anyBag then
