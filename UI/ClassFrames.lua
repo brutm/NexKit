@@ -878,20 +878,29 @@ local function ReadBlizzAuraIcon(cf)
     return rawTx, rawTx
 end
 
-local function ClassifyBlizzBorderColor(cf, dispels)
-    if not cf then return "none", false, false, nil end
-    local border = cf.DebuffBorder or cf.Border
-    if not border or not border.IsShown then return "none", false, false, nil end
+local function ClassifyBorderColorRegion(border, dispels)
+    if not border or IsForbiddenObj(border) or not border.IsShown then
+        return "none", false, false, nil
+    end
     local okSh, shown = pcall(border.IsShown, border)
     if not okSh or SafeBoolean(shown, false) ~= true then
         return "none", false, false, nil
+    end
+    if border.GetAlpha then
+        local okA, alphaVal = pcall(border.GetAlpha, border)
+        if okA and not IsSecretVal(alphaVal) and type(alphaVal) == "number" and alphaVal <= 0.05 then
+            return "none", false, false, nil
+        end
     end
     if not border.GetVertexColor then return "none", false, false, nil end
     local okCol, r, g, b, a = pcall(border.GetVertexColor, border)
     if not okCol or r == nil or g == nil or b == nil then
         return "none", false, false, nil
     end
-    if IsSecretVal(r) or IsSecretVal(g) or IsSecretVal(b) then
+    if not IsSecretVal(a) and type(a) == "number" and a <= 0.05 then
+        return "none", false, false, nil
+    end
+    if IsSecretVal(r) or IsSecretVal(g) or IsSecretVal(b) or IsSecretVal(a) then
         local colorObj = {
             GetRGBA = function()
                 return r, g, b, (a ~= nil and a or 1)
@@ -916,6 +925,161 @@ local function ClassifyBlizzBorderColor(cf, dispels)
     return school, canDispel, canDispel, nil
 end
 
+local function ClassifyBlizzBorderColor(cf, dispels)
+    if not cf then return "none", false, false, nil end
+    for _, border in ipairs({ cf.DebuffBorder, cf.Border, cf.border }) do
+        if border then
+            local sc, canD, ver, secCol = ClassifyBorderColorRegion(border, dispels)
+            if canD or sc ~= "none" or secCol ~= nil then
+                return sc, canD, ver, secCol
+            end
+        end
+    end
+    return "none", false, false, nil
+end
+
+local function FindBlizzardCompactFrameForUnit(unit)
+    if not unit then return nil end
+    local function Matches(f)
+        if not f or IsForbiddenObj(f) then return false end
+        local okSh, sh = pcall(function() return f.IsShown and f:IsShown() end)
+        if not okSh or SafeBoolean(sh, false) ~= true then return false end
+        local mfUnit = f.displayedUnit or f.unit
+        return mfUnit ~= nil and SafeUnitIsUnit(mfUnit, unit)
+    end
+
+    for i = 1, 5 do
+        local cpf = _G["CompactPartyFrameMember" .. i]
+        if Matches(cpf) then return cpf end
+    end
+
+    local crfc = _G["CompactRaidFrameContainer"]
+    if crfc and not IsForbiddenObj(crfc) then
+        local okSh, sh = pcall(crfc.IsShown, crfc)
+        if okSh and SafeBoolean(sh, false) == true then
+            for i = 1, 40 do
+                local crf = _G["CompactRaidFrame" .. i]
+                if Matches(crf) then return crf end
+            end
+            if CompactRaidFrameContainer_ApplyToFrames then
+                local found = nil
+                pcall(CompactRaidFrameContainer_ApplyToFrames, crfc, "normal", function(f)
+                    if not found and Matches(f) then found = f end
+                end)
+                if found then return found end
+            end
+        end
+    end
+    return nil
+end
+
+local function ReadCompactDispelOverlay(cpf, dispels)
+    local ov = cpf and cpf.DispelOverlay
+    if not ov or IsForbiddenObj(ov) or not ov.IsShown then return nil end
+    local okSh, sh = pcall(ov.IsShown, ov)
+    if not okSh or SafeBoolean(sh, false) ~= true then return nil end
+    if ov.GetAlpha then
+        local okA, alphaVal = pcall(ov.GetAlpha, ov)
+        if okA and not IsSecretVal(alphaVal) and type(alphaVal) == "number" and alphaVal <= 0.05 then
+            return nil
+        end
+    end
+
+    local regionsToCheck = {}
+    local seenReg = {}
+    local function QueueReg(rg)
+        if rg and not IsForbiddenObj(rg) and not seenReg[rg] then
+            seenReg[rg] = true
+            regionsToCheck[#regionsToCheck + 1] = rg
+        end
+    end
+    QueueReg(ov.Border)
+    QueueReg(ov.Gradient)
+    QueueReg(ov.Background)
+    if ov.GetRegions then
+        local okR, regs = pcall(function() return { ov:GetRegions() } end)
+        if okR and type(regs) == "table" then
+            for _, rg in ipairs(regs) do QueueReg(rg) end
+        end
+    end
+    if ov.GetChildren then
+        local okC, kids = pcall(function() return { ov:GetChildren() } end)
+        if okC and type(kids) == "table" then
+            for _, ch in ipairs(kids) do
+                if ch and not IsForbiddenObj(ch) then
+                    local okChSh, chSh = pcall(function() return ch.IsShown and ch:IsShown() end)
+                    if okChSh and SafeBoolean(chSh, false) == true and ch.GetRegions then
+                        local okCR, cRegs = pcall(function() return { ch:GetRegions() } end)
+                        if okCR and type(cRegs) == "table" then
+                            for _, rg in ipairs(cRegs) do QueueReg(rg) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local shownCount = 0
+    local bestSchool, bestVerified, bestSecCol = "none", false, nil
+    for _, rg in ipairs(regionsToCheck) do
+        local okRSh, rSh = pcall(function() return rg.IsShown and rg:IsShown() end)
+        if okRSh and SafeBoolean(rSh, false) == true then
+            local alphaOk = true
+            if rg.GetAlpha then
+                local okRA, rA = pcall(rg.GetAlpha, rg)
+                if okRA and not IsSecretVal(rA) and type(rA) == "number" and rA <= 0.05 then
+                    alphaOk = false
+                end
+            end
+            if alphaOk then
+                local sc, _, ver, secCol = ClassifyBorderColorRegion(rg, dispels)
+                local colVisible = true
+                if rg.GetVertexColor then
+                    local okVC, _, _, _, vcA = pcall(rg.GetVertexColor, rg)
+                    if okVC and not IsSecretVal(vcA) and type(vcA) == "number" and vcA <= 0.05 then
+                        colVisible = false
+                    end
+                end
+                if colVisible then
+                    shownCount = shownCount + 1
+                    if ver and not bestVerified then
+                        bestSchool, bestVerified, bestSecCol = sc, true, nil
+                    elseif secCol and not bestVerified and not bestSecCol then
+                        bestSecCol = secCol
+                    end
+                end
+            end
+        end
+    end
+
+    if shownCount == 0 then
+        return nil
+    end
+
+    local rawTx, safeTx = nil, "Interface\\Icons\\INV_Misc_QuestionMark"
+    local iconObj = ov.Icon or ov.DispelIcon
+    if iconObj then
+        local rT, sT = ReadBlizzAuraIcon({ Icon = iconObj })
+        if rT ~= nil then rawTx, safeTx = rT, sT end
+    end
+
+    return {
+        index              = 1,
+        auraFilter         = "BLIZZ_CUF_DISPEL_OV",
+        fromDispelOverlay  = true,
+        name               = "Debuff",
+        icon               = safeTx,
+        rawIcon            = rawTx,
+        count              = 0,
+        dispelType         = bestSchool,
+        dispelTypeVerified = bestVerified,
+        canDispel          = true,
+        secretColorObj     = bestSecCol,
+        duration           = 0,
+        expirationTime     = 0,
+    }
+end
+
 local function CollectBlizzardPlayerBuffFrames()
     local out = {}
     local bf = _G["BuffFrame"]
@@ -938,33 +1102,99 @@ end
 local function CollectBlizzardDebuffFrames(unit, dispels)
     local out = {}
     if not unit then return out end
+    local seenFrames = {}
+
+    local function PushAuraButton(af, filterTag, forceCanDispel)
+        if not af or IsForbiddenObj(af) or seenFrames[af] then return nil end
+        local okSh, shown = pcall(function() return af.IsShown and af:IsShown() end)
+        if not okSh or SafeBoolean(shown, false) ~= true then return nil end
+        local rawTx, safeTx = ReadBlizzAuraIcon(af)
+        if rawTx == nil then return nil end
+        seenFrames[af] = true
+        local school, canDispel, verified, secCol = ClassifyBlizzBorderColor(af, dispels)
+        if forceCanDispel then canDispel = true end
+        local entry = {
+            index              = #out + 1,
+            auraFilter         = filterTag,
+            name               = "Debuff",
+            icon               = safeTx,
+            rawIcon            = rawTx,
+            count              = 0,
+            dispelType         = school,
+            dispelTypeVerified = verified,
+            canDispel          = canDispel,
+            secretColorObj     = secCol,
+            duration           = 0,
+            expirationTime     = 0,
+        }
+        out[#out + 1] = entry
+        return entry
+    end
+
+    local cpf = FindBlizzardCompactFrameForUnit(unit)
+    local overlayEntry = nil
+    if cpf then
+        if type(cpf.dispelDebuffFrames) == "table" then
+            for _, df in ipairs(cpf.dispelDebuffFrames) do
+                PushAuraButton(df, "BLIZZ_CUF_DISPEL_BTN", true)
+            end
+        end
+        overlayEntry = ReadCompactDispelOverlay(cpf, dispels)
+        if overlayEntry then
+            overlayEntry.index = #out + 1
+            out[#out + 1] = overlayEntry
+        end
+        if type(cpf.debuffFrames) == "table" then
+            for _, df in ipairs(cpf.debuffFrames) do
+                PushAuraButton(df, "BLIZZ_CUF_DEBUFF", false)
+            end
+        end
+    end
+
+    local function MergeOverlayMeta(ovEntry, entries)
+        if not ovEntry or ovEntry.rawIcon ~= nil then return nil end
+        local matchSrc = nil
+        for _, pe in ipairs(entries) do
+            if pe ~= ovEntry and pe.rawIcon ~= nil then
+                if pe.canDispel or pe.secretColorObj then
+                    matchSrc = pe
+                    break
+                elseif not matchSrc then
+                    matchSrc = pe
+                end
+            end
+        end
+        if not matchSrc then return nil end
+        ovEntry.rawIcon = matchSrc.rawIcon
+        ovEntry.icon = matchSrc.icon
+        if not ovEntry.secretColorObj then
+            ovEntry.secretColorObj = matchSrc.secretColorObj
+        end
+        if matchSrc.dispelTypeVerified and not ovEntry.dispelTypeVerified then
+            ovEntry.dispelType = matchSrc.dispelType
+            ovEntry.dispelTypeVerified = true
+        end
+        return matchSrc
+    end
+
+    local function RemoveEntryFromOut(targetEntry, fromIdx)
+        if not targetEntry then return end
+        for idx = #out, (fromIdx or 1), -1 do
+            if out[idx] == targetEntry then
+                table.remove(out, idx)
+                return
+            end
+        end
+    end
+
     if SafeUnitIsUnit(unit, "player") then
         local df = _G["DebuffFrame"]
         if df and type(df.auraFrames) == "table" then
+            local startIdx = #out + 1
             for i = 1, math.min(16, #df.auraFrames) do
-                local af = df.auraFrames[i]
-                local okSh, shown = pcall(function() return af and af.IsShown and af:IsShown() end)
-                if okSh and SafeBoolean(shown, false) == true then
-                    local rawTx, safeTx = ReadBlizzAuraIcon(af)
-                    if rawTx ~= nil then
-                        local school, canDispel, verified, secCol = ClassifyBlizzBorderColor(af, dispels)
-                        out[#out + 1] = {
-                            index              = i,
-                            auraFilter         = "BLIZZ_DEBUFF",
-                            name               = "Debuff",
-                            icon               = safeTx,
-                            rawIcon            = rawTx,
-                            count              = 0,
-                            dispelType         = school,
-                            dispelTypeVerified = verified,
-                            canDispel          = canDispel,
-                            secretColorObj     = secCol,
-                            duration           = 0,
-                            expirationTime     = 0,
-                        }
-                    end
-                end
+                PushAuraButton(df.auraFrames[i], "BLIZZ_DEBUFF", false)
             end
+            RemoveEntryFromOut(MergeOverlayMeta(overlayEntry, out), startIdx)
         end
         return out
     end
@@ -993,34 +1223,39 @@ local function CollectBlizzardDebuffFrames(unit, dispels)
                 end
             end)
         end
-        if matchedFrame and matchedFrame.AuraFramePool and matchedFrame.AuraFramePool.EnumerateActive then
-            pcall(function()
-                for af in matchedFrame.AuraFramePool:EnumerateActive() do
-                    local okSh, shown = pcall(function() return af and af.IsShown and af:IsShown() end)
-                    if okSh and SafeBoolean(shown, false) == true then
-                        local rawTx, safeTx = ReadBlizzAuraIcon(af)
-                        if rawTx ~= nil then
-                            local school, canDispel, verified, secCol = ClassifyBlizzBorderColor(af, dispels)
-                            out[#out + 1] = {
-                                index              = #out + 1,
-                                auraFilter         = "BLIZZ_PARTY_DEBUFF",
-                                name               = "Debuff",
-                                icon               = safeTx,
-                                rawIcon            = rawTx,
-                                count              = 0,
-                                dispelType         = school,
-                                dispelTypeVerified = verified,
-                                canDispel          = canDispel,
-                                secretColorObj     = secCol,
-                                duration           = 0,
-                                expirationTime     = 0,
-                            }
-                        end
+        if matchedFrame then
+            if matchedFrame.AuraFramePool and matchedFrame.AuraFramePool.EnumerateActive then
+                pcall(function()
+                    for af in matchedFrame.AuraFramePool:EnumerateActive() do
+                        PushAuraButton(af, "BLIZZ_PARTY_DEBUFF", false)
+                    end
+                end)
+            end
+            if matchedFrame.AuraFrameContainer and matchedFrame.AuraFrameContainer.GetChildren then
+                local okC, kids = pcall(function() return { matchedFrame.AuraFrameContainer:GetChildren() } end)
+                if okC and type(kids) == "table" then
+                    for _, ch in ipairs(kids) do
+                        PushAuraButton(ch, "BLIZZ_PARTY_DEBUFF", false)
                     end
                 end
-            end)
+            end
         end
     end
+
+    for mIdx = 1, 4 do
+        local pmf = _G["PartyMemberFrame" .. mIdx]
+        if pmf and not IsForbiddenObj(pmf) then
+            local mfUnit = pmf.unit or ("party" .. mIdx)
+            if SafeUnitIsUnit(mfUnit, unit) then
+                for dIdx = 1, 4 do
+                    local debBtn = _G["PartyMemberFrame" .. mIdx .. "Debuff" .. dIdx]
+                    PushAuraButton(debBtn, "BLIZZ_LEGACY_PARTY_DEBUFF", false)
+                end
+                break
+            end
+        end
+    end
+    RemoveEntryFromOut(MergeOverlayMeta(overlayEntry, out), 1)
     return out
 end
 
@@ -1338,8 +1573,8 @@ function FP:GetCombatFallbackDebuffs(unit, dispels)
 
     if #blizz > 0 then
         for idx, bEntry in ipairs(blizz) do
-            local cMatch = type(cached) == "table" and cached[idx] or nil
-            if cMatch and not bEntry.dispelTypeVerified and cMatch.dispelType and cMatch.dispelType ~= "none" then
+            local cMatch = (not bEntry.fromDispelOverlay) and type(cached) == "table" and cached[idx] or nil
+            if cMatch and not bEntry.dispelTypeVerified and cMatch.dispelType and cMatch.dispelType ~= "none" and (bEntry.canDispel or cMatch.canDispel) then
                 bEntry.name = cMatch.name or bEntry.name
                 bEntry.dispelType = cMatch.dispelType
                 bEntry.dispelTypeVerified = cMatch.dispelTypeVerified
@@ -4703,7 +4938,14 @@ function FP:BuildPartyAuraDebugLines(tag)
             end
         end
         if cpf1.DispelOverlay then
-            lines[#lines + 1] = InspectChildrenAndFields("CPF1_DISP_OV", cpf1.DispelOverlay)
+            local okSh, ovSh = pcall(function() return cpf1.DispelOverlay:IsShown() end)
+            local okA, ovA = pcall(function() return cpf1.DispelOverlay:GetAlpha() end)
+            local okNR, ovNR = pcall(function() return cpf1.DispelOverlay:GetNumRegions() end)
+            lines[#lines + 1] = string.format("%s sh=%s a=%s nReg=%s",
+                InspectChildrenAndFields("CPF1_DISP_OV", cpf1.DispelOverlay),
+                okSh and DebugRaw(ovSh) or "ERR",
+                okA and DebugRaw(ovA) or "ERR",
+                okNR and tostring(ovNR) or "?")
         end
         if cpf1.BigDefensiveBuff then
             lines[#lines + 1] = InspectChildrenAndFields("CPF1_BIGDEF", cpf1.BigDefensiveBuff)

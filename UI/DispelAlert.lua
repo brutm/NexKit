@@ -217,7 +217,8 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
     local now = (GetTime and SafeCall(GetTime)) or 0
     local fallbackSchool = PickFallbackDispelSchool(dispelInfo)
 
-    local function PushMatch(matchedSchool, f, schoolVerified)
+    local startLen = #outList
+    local function PushMatch(matchedSchool, f, schoolVerified, isConfirmedDispel)
         local spellInfo = dispelInfo.spellsBySchool[matchedSchool]
         if not spellInfo then
             spellInfo = dispelInfo.spellsBySchool[fallbackSchool]
@@ -242,6 +243,7 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
         local stacks = f.safeApps or 0
 
         local score = 0
+        if isConfirmedDispel ~= false then score = score + 15000 end
         if inRange then score = score + 10000 end
         if isReady then score = score + 5000 end
         if isPlayer then
@@ -265,6 +267,7 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
             debuffIcon        = f.safeIcon or "Interface\\Icons\\INV_Misc_QuestionMark",
             rawDebuffIcon     = f.rawIcon,
             auraInstanceID    = f.safeInstanceID,
+            slotIndex         = f.slotIndex,
             debuffDurationObj = f.durationObj,
             secretColorObj    = f.secretColorObj,
             stacks            = stacks,
@@ -414,20 +417,30 @@ local function ScanUnitDispellables(unit, dispelInfo, outList)
         end
     end
 
-    if apiBlocked and FP.GetCombatFallbackDebuffs then
+    local hasNormalMatch = (#outList > startLen)
+    local aurasMayBeSecret = C_Secrets and C_Secrets.ShouldAurasBeSecret and SafeBoolean(SafeCall(C_Secrets.ShouldAurasBeSecret), false)
+    if (apiBlocked or (not hasNormalMatch and aurasMayBeSecret)) and FP.GetCombatFallbackDebuffs then
         local fbList = FP:GetCombatFallbackDebuffs(unit, dispelInfo.schools)
-        for _, entry in ipairs(fbList) do
-            if entry and entry.canDispel and entry.dispelType and entry.dispelType ~= "none" and dispelInfo.schools[entry.dispelType] then
-                PushMatch(entry.dispelType, {
-                    safeName       = entry.name,
-                    rawIcon        = entry.rawIcon,
-                    safeIcon       = entry.icon,
-                    safeApps       = entry.count or 0,
-                    safeDispel     = entry.dispelType,
-                    safeDur        = entry.duration or 0,
-                    safeExp        = entry.expirationTime or 0,
-                    secretColorObj = entry.secretColorObj,
-                }, entry.dispelTypeVerified ~= false)
+        for idx, entry in ipairs(fbList) do
+            if entry then
+                local verifiedSchoolMatch = (entry.canDispel and entry.dispelType and entry.dispelType ~= "none" and dispelInfo.schools[entry.dispelType]) and true or false
+                local confirmedDispel = verifiedSchoolMatch or (entry.canDispel == true)
+                local secretBorderCandidate = (entry.secretColorObj ~= nil)
+                if confirmedDispel or secretBorderCandidate then
+                    local useSchool = (verifiedSchoolMatch and entry.dispelType) or fallbackSchool
+                    PushMatch(useSchool, {
+                        safeName       = entry.name,
+                        rawIcon        = entry.rawIcon,
+                        safeIcon       = entry.icon,
+                        safeApps       = entry.count or 0,
+                        safeDispel     = (verifiedSchoolMatch and entry.dispelType) or nil,
+                        safeDur        = entry.duration or 0,
+                        safeExp        = entry.expirationTime or 0,
+                        durationObj    = entry.durationObj,
+                        secretColorObj = entry.secretColorObj,
+                        slotIndex      = entry.index or idx,
+                    }, verifiedSchoolMatch, confirmedDispel)
+                end
             end
         end
     end
@@ -840,7 +853,8 @@ local function UpdateDispelAlert()
     local inPreview = (not locked) or (previewUntil > now)
 
     if top then
-        local idTag = top.auraInstanceID and tostring(top.auraInstanceID) or tostring(top.debuffName)
+        local idTag = top.auraInstanceID and tostring(top.auraInstanceID)
+            or (tostring(top.debuffName) .. "#" .. tostring(top.slotIndex or 1))
         local alertKey = tostring(top.unitGUID) .. "|" .. idTag .. "|" .. tostring(top.school)
         if alertKey ~= lastAlertKey then
             lastAlertKey = alertKey
@@ -883,7 +897,7 @@ function FP:GetDispelAlertDebugInfo()
     if top then
         local dName = IsSafeStr(top.debuffName) and top.debuffName or (IsSecret(top.debuffName) and "SEC" or "?")
         topDesc = string.format("%s:%s(%s,ver=%s)",
-            tostring(top.unit), dName, tostring(top.school), tostring(top.verifiedSchool))
+            tostring(top.unit), dName, tostring(top.school), tostring(top.schoolVerified))
     end
     local unitProbes = {}
     local units = CollectTargetUnits()
@@ -1018,7 +1032,7 @@ SafeRegisterEvent(ev, "PLAYER_REGEN_ENABLED")
 SafeRegisterEvent(ev, "PLAYER_REGEN_DISABLED")
 
 ev:SetScript("OnEvent", function(_, event, unit)
-    if event == "UNIT_AURA" and type(unit) == "string" then
+    if event == "UNIT_AURA" and IsSafeStr(unit) then
         if unit ~= "player" and not unit:match("^party%d+$") and not unit:match("^raid%d+$") then
             return
         end
