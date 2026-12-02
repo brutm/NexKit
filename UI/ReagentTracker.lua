@@ -770,6 +770,8 @@ local function HideSlotOverlay(ov)
     if ov.glow then ov.glow:Hide() end
     if ov.recentWash then ov.recentWash:Hide() end
     if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
+    if ov.recentBadge then ov.recentBadge:Hide() end
+    if ov.recentBadgeBg then ov.recentBadgeBg:Hide() end
     SetRecentCornerVisual(ov, false)
     if ov.badge then ov.badge:Hide() end
     if ov.badgeBg then ov.badgeBg:Hide() end
@@ -845,6 +847,27 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
         corners[#corners + 1] = vBar
     end
     ov.recentCorners = corners
+
+    local rBadgeBg = ov:CreateTexture(nil, "OVERLAY", nil, 6)
+    rBadgeBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+    rBadgeBg:SetVertexColor(0.06, 0.04, 0.01, 0.90)
+    rBadgeBg:Hide()
+    ov.recentBadgeBg = rBadgeBg
+
+    local rBadge = ov:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local fontPath = rBadge.GetFont and rBadge:GetFont()
+    rBadge:SetFont(fontPath or "Fonts\\FRIZQT__.TTF", 8, "OUTLINE")
+    rBadge:SetPoint("BOTTOMLEFT", ov, "BOTTOMLEFT", 4, 3)
+    rBadge:SetText("NEW")
+    rBadge:SetTextColor(1.0, 0.96, 0.55, 1.0)
+    if rBadge.SetDrawLayer then
+        rBadge:SetDrawLayer("OVERLAY", 7)
+    end
+    rBadge:Hide()
+    ov.recentBadge = rBadge
+
+    rBadgeBg:SetPoint("TOPLEFT", rBadge, "TOPLEFT", -2, 1)
+    rBadgeBg:SetPoint("BOTTOMRIGHT", rBadge, "BOTTOMRIGHT", 2, -1)
 
     if showTrackBtn then
         local btn = CreateFrame("Button", nil, hostFrame)
@@ -1151,10 +1174,17 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
             ov.recentOuterGlow:SetAlpha(0.85)
             ov.recentOuterGlow:Show()
         end
+        if ov.recentBadgeBg then ov.recentBadgeBg:Show() end
+        if ov.recentBadge then
+            ov.recentBadge:SetTextColor(1.0, 0.96, 0.55, 1.0)
+            ov.recentBadge:Show()
+        end
         SetRecentCornerVisual(ov, true, 1.0, 0.96, 0.62, 0.98)
     else
         if ov.recentWash then ov.recentWash:Hide() end
         if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
+        if ov.recentBadgeBg then ov.recentBadgeBg:Hide() end
+        if ov.recentBadge then ov.recentBadge:Hide() end
         SetRecentCornerVisual(ov, false)
     end
 
@@ -1210,6 +1240,9 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
                             end
                             if ov.recentOuterGlow then
                                 ov.recentOuterGlow:SetAlpha(0.45 + 0.50 * pulseWave)
+                            end
+                            if ov.recentBadge then
+                                ov.recentBadge:SetTextColor(1.0, 0.90 + 0.09 * pulseWave, 0.42 + 0.48 * pulseWave, 1.0)
                             end
                             SetRecentCornerVisual(ov, true, 1.0, 0.92 + 0.06 * pulseWave, 0.45 + 0.35 * pulseWave, 0.84 + 0.16 * pulseWave)
                             if not ov.hasPrimarySemantic then
