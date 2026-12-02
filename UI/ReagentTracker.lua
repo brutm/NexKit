@@ -1115,16 +1115,79 @@ local HUD_NON_OCCLUDING_SET = {
     ContainerFrameCombinedBags = true,
 }
 
-local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache)
-    local cacheKey = parentWindow or targetStrata or "__root__"
-    if blockingCache and blockingCache[cacheKey] then
+local HUD_SKIP_PREFIXES = {
+    "^ObjectiveTracker",
+    "^QuestWatch",
+    "^MainMenu",
+    "^MultiBar",
+    "^StatusTracking",
+    "^CompactRaid",
+    "^CompactParty",
+    "^Minimap",
+    "^ChatFrame",
+    "^EditMode",
+    "^BuffFrame",
+    "^DebuffFrame",
+    "^ContainerFrame",
+    "^UIWidget",
+    "^GlobalFX",
+    "^ActionBar",
+    "^MicroMenu",
+    "^BagsBar",
+    "^StanceBar",
+    "^PetAction",
+    "^QueueStatus",
+    "^AlertFrame",
+    "^Tooltip",
+    "^GameTooltip",
+    "^NamePlate",
+    "^CastingBar",
+    "^NexusKit",
+    "^NexKit",
+}
+
+local function IsHudSkipName(wName)
+    if not IsSafeStr(wName) then return false end
+    if HUD_NON_OCCLUDING_SET[wName] then return true end
+    for _, pat in ipairs(HUD_SKIP_PREFIXES) do
+        if wName:match(pat) then
+            return true
+        end
+    end
+    return false
+end
+
+local function HasPanelChrome(win)
+    if (win.IsToplevel and win:IsToplevel())
+        or win.CloseButton ~= nil
+        or win.NineSlice ~= nil
+        or win.TitleContainer ~= nil
+        or win.PortraitContainer ~= nil
+        or win.Bg ~= nil
+        or win.Background ~= nil then
+        return true
+    end
+    if win.GetBackdrop then
+        local okB, bd = pcall(win.GetBackdrop, win)
+        if okB and type(bd) == "table" then
+            return true
+        end
+    end
+    return false
+end
+
+local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache, collectDiag)
+    local cacheKey = (not collectDiag) and (parentWindow or targetStrata or "__root__") or nil
+    if cacheKey and blockingCache and blockingCache[cacheKey] then
         return blockingCache[cacheKey]
     end
 
     local rects = {}
-    if blockingCache then
+    if cacheKey and blockingCache then
         blockingCache[cacheKey] = rects
     end
+
+    local diagList = collectDiag and {} or nil
 
     local okCollect = pcall(function()
         local pStrata = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameStrata and parentWindow:GetFrameStrata())
@@ -1136,9 +1199,11 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
         local uiL, uiR, uiT, uiB = GetScaledRect(UIParent)
         local uiW = (uiL and uiR) and (uiR - uiL) or 0
         local uiH = (uiB and uiT) and (uiT - uiB) or 0
+        local uiScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+        local minPanelSpan = 140 * ((IsSafeNum(uiScale) and uiScale > 0) and uiScale or 1)
         local seen = {}
 
-        local function ConsiderCandidate(win, nameHint)
+        local function ConsiderCandidate(win, nameHint, requireStrictPanel)
             if not win or IsForbiddenObj(win) or seen[win] or OVERLAY_HOST_SKIP_SET[win]
                 or IsTooltipSkipFrame(win) or IsAncestorFrame(win, parentWindow) then
                 return
@@ -1153,11 +1218,8 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
                 return
             end
 
-            local wStrata = (win.GetFrameStrata and win:GetFrameStrata()) or "MEDIUM"
-            local wRank = STRATA_RANK[wStrata] or 3
-            local wLvl = (win.GetFrameLevel and win:GetFrameLevel()) or 0
-            local safeWLvl = IsSafeNum(wLvl) and wLvl or 0
-            if not (wRank > pRank or (wRank == pRank and safeWLvl > pLvl)) then
+            local rawName = (win.GetName and win:GetName()) or nameHint
+            if IsHudSkipName(rawName) then
                 return
             end
 
@@ -1167,18 +1229,45 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
                 or (SettingsPanel and win == SettingsPanel)
                 or (CinematicFrame and win == CinematicFrame)
                 or (MovieFrame and win == MovieFrame)
+            local isMouse = (win.IsMouseEnabled and win:IsMouseEnabled()) and true or false
 
             local wl, wr, wt, wb = GetScaledRect(win)
             if not wl or (wr - wl) <= 4 or (wt - wb) <= 4 then
                 return
             end
             if not isSpecialPanel and uiW > 0 and uiH > 0 then
-                if (wr - wl) >= uiW * 0.94 and (wt - wb) >= uiH * 0.94 then
+                if (wr - wl) >= uiW * 0.92 and (wt - wb) >= uiH * 0.92 then
                     return
                 end
             end
 
-            local wName = (win.GetName and win:GetName()) or nameHint
+            if requireStrictPanel and not isSpecialPanel then
+                if not isMouse then return end
+                if (wr - wl) < minPanelSpan or (wt - wb) < minPanelSpan then
+                    return
+                end
+                local isUIPanel = (IsSafeStr(rawName) and UIPanelWindows and UIPanelWindows[rawName] ~= nil) and true or false
+                local isKnown = (IsSafeStr(rawName) and KNOWN_OCCLUDING_PANELS[rawName] == true) and true or false
+                if not (isUIPanel or isKnown or HasPanelChrome(win)) then
+                    return
+                end
+            end
+
+            local wStrata = (win.GetFrameStrata and win:GetFrameStrata()) or "MEDIUM"
+            local wRank = STRATA_RANK[wStrata] or 3
+            local wLvl = (win.GetFrameLevel and win:GetFrameLevel()) or 0
+            local safeWLvl = IsSafeNum(wLvl) and wLvl or 0
+            local label = IsSafeStr(rawName) and rawName or "UnnamedPanel"
+
+            if diagList then
+                diagList[#diagList + 1] = string.format("%s(r%d/L%d/%dx%d)",
+                    label, wRank, safeWLvl, math.floor(wr - wl), math.floor(wt - wb))
+            end
+
+            if not (wRank > pRank or (wRank == pRank and safeWLvl > pLvl)) then
+                return
+            end
+
             rects[#rects + 1] = {
                 l = wl,
                 r = wr,
@@ -1186,19 +1275,29 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
                 b = wb,
                 rank = wRank,
                 level = safeWLvl,
-                name = IsSafeStr(wName) and wName or "Panel",
+                name = label,
             }
         end
 
         for pName in pairs(KNOWN_OCCLUDING_PANELS) do
             if not HUD_NON_OCCLUDING_SET[pName] then
-                ConsiderCandidate(_G[pName], pName)
+                ConsiderCandidate(_G[pName], pName, false)
             end
         end
         if type(UIPanelWindows) == "table" then
             for pName in pairs(UIPanelWindows) do
-                if type(pName) == "string" and not HUD_NON_OCCLUDING_SET[pName] and not pName:match("^ContainerFrame") then
-                    ConsiderCandidate(_G[pName], pName)
+                if type(pName) == "string" and not IsHudSkipName(pName) then
+                    ConsiderCandidate(_G[pName], pName, false)
+                end
+            end
+        end
+
+        -- Catch Blizzard 1.60.1 / custom panels (e.g. modern Talents) not listed in UIPanelWindows
+        if UIParent and UIParent.GetChildren then
+            local okCh, children = pcall(function() return { UIParent:GetChildren() } end)
+            if okCh and type(children) == "table" then
+                for _, child in ipairs(children) do
+                    ConsiderCandidate(child, nil, true)
                 end
             end
         end
@@ -1210,16 +1309,16 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
                 local cfName = "ContainerFrame" .. i
                 local cf = _G[cfName]
                 if cf and cf ~= parentWindow then
-                    ConsiderCandidate(cf, cfName)
+                    ConsiderCandidate(cf, cfName, false)
                 end
             end
         end
     end)
 
     if not okCollect then
-        return {}
+        return {}, diagList
     end
-    return rects
+    return rects, diagList
 end
 
 local function IsRectBlockedByHigherWindow(rl, rr, rt, rb, parentWindow, targetStrata, blockingCache)
@@ -5523,13 +5622,19 @@ function FP:PrintReagentDiagnostics()
     if anyBag then
         local dbgWin = IsRegionVisible(ContainerFrameCombinedBags) and ContainerFrameCombinedBags or _G["ContainerFrame1"]
         if dbgWin and not IsForbiddenObj(dbgWin) then
-            local blk = CollectBlockingWindowRects(dbgWin, (dbgWin.GetFrameStrata and dbgWin:GetFrameStrata()) or "MEDIUM", {})
+            local dbgStrata = (dbgWin.GetFrameStrata and dbgWin:GetFrameStrata()) or "MEDIUM"
+            local dbgLvl = (dbgWin.GetFrameLevel and dbgWin:GetFrameLevel()) or 1
+            p(string.format("  bagWin=%s strata=%s lvl=%s", tostring(dbgWin:GetName()), tostring(dbgStrata), tostring(dbgLvl)))
+            local blk, diag = CollectBlockingWindowRects(dbgWin, dbgStrata, {}, true)
             if #blk > 0 then
                 local names = {}
                 for _, b in ipairs(blk) do
                     names[#names + 1] = string.format("%s(r%d/L%d)", tostring(b.name), b.rank or 0, b.level or 0)
                 end
                 p("  blockers=" .. table.concat(names, ", "))
+            end
+            if diag and #diag > 0 then
+                p("  panelCandidates=" .. table.concat(diag, ", "))
             end
         end
     end
