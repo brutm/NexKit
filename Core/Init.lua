@@ -1666,6 +1666,8 @@ function FP:RefreshAllUI()
     if self.RefreshClassFrames then self:RefreshClassFrames() end
     if self.RefreshDispelAlert then self:RefreshDispelAlert() end
     if self.RefreshRotationAdvisor then self:RefreshRotationAdvisor() end
+    if self.ApplyReagentHudScale then self:ApplyReagentHudScale() end
+    if self.ApplyTodoScale then self:ApplyTodoScale() end
     if self.RefreshTodoHUD then self:RefreshTodoHUD() end
     if self.RefreshTodoListUI then self:RefreshTodoListUI() end
     if self.RefreshQuestStarterAlert then self:RefreshQuestStarterAlert() end
@@ -1727,6 +1729,9 @@ local SV_DEFAULTS = {
         profHighlightReagents   = true,
         profShowTrackedHud      = true,
         reagentHudLocked        = false,
+        reagentHudScale         = 1.0,
+        reagentHudWidth         = 256,
+        reagentHudMinimized     = false,
         profBagTrackButtons     = true,
         profMaxResults          = 30,
         profScale               = 1,
@@ -1743,6 +1748,13 @@ local SV_DEFAULTS = {
         buffExpiringSeconds     = 120,
         buffScale               = 1,
         trackerScale            = 1,
+        todoFrameScale          = 1.0,
+        todoFrameWidth          = 430,
+        todoFrameHeight         = 500,
+        todoFrameMinimized      = false,
+        todoHudScale            = 1.0,
+        todoHudWidth            = 236,
+        todoHudMinimized        = false,
         uiTheme                 = "blizzard",
         showMinimapButton       = true,
         minimapButtonPos        = 220,

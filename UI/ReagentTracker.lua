@@ -3868,8 +3868,87 @@ end
 -------------------------------------------------------------------------------
 -- 5. Floating Tracked Reagents HUD
 -------------------------------------------------------------------------------
+local RHUD_MIN_W, RHUD_MIN_H = 150, 54
+local RHUD_MAX_W, RHUD_MAX_H = 440, 480
+local RHUD_DEFAULT_W = 256
+local RHUD_COLLAPSED_H = 24
+
+local function ClampReagentHudNum(val, lo, hi, fallback)
+    if not IsSafeNum(val) then return fallback end
+    if val < lo then return lo end
+    if val > hi then return hi end
+    return val
+end
+
+local function ApplyReagentHudResizeBounds(f, minW, minH, maxW, maxH)
+    if f.SetResizeBounds then
+        f:SetResizeBounds(minW, minH, maxW, maxH)
+    elseif f.SetMinResize then
+        f:SetMinResize(minW, minH)
+        if f.SetMaxResize then
+            f:SetMaxResize(maxW, maxH)
+        end
+    end
+end
+
+local function PinReagentHudTopLeft(f)
+    if not f or not f.GetLeft then return end
+    local left, top = f:GetLeft(), f:GetTop()
+    if IsSafeNum(left) and IsSafeNum(top) then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end
+end
+
+local function SaveReagentHudPos(f)
+    if not f or not (NexusKitDB and NexusKitDB.settings) then return end
+    local s = (f.GetScale and f:GetScale()) or 1
+    if not IsSafeNum(s) or s <= 0 then s = 1 end
+    local ux, uy = UIParent:GetCenter()
+    local fx, fy = f:GetCenter()
+    local left, top = f:GetLeft(), f:GetTop()
+    if IsSafeNum(left) and IsSafeNum(top) then
+        NexusKitDB.settings.reagentHudPos = {
+            left = left * s,
+            top  = top * s,
+            x    = (IsSafeNum(ux) and IsSafeNum(fx)) and (fx * s - ux) or nil,
+            y    = (IsSafeNum(uy) and IsSafeNum(fy)) and (fy * s - uy) or nil,
+        }
+    end
+end
+
+local function RestoreReagentHudPos(f)
+    if not f or not (NexusKitDB and NexusKitDB.settings) then return false end
+    local pos = NexusKitDB.settings.reagentHudPos
+    if type(pos) ~= "table" then return false end
+    local s = (f.GetScale and f:GetScale()) or 1
+    if not IsSafeNum(s) or s <= 0 then s = 1 end
+    if IsSafeNum(pos.left) and IsSafeNum(pos.top) then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos.left / s, pos.top / s)
+        return true
+    elseif IsSafeNum(pos.x) and IsSafeNum(pos.y) then
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "CENTER", pos.x / s, pos.y / s)
+        return true
+    end
+    return false
+end
+
+local function UpdateReagentHudCollapseVisual(btn, collapsed)
+    if not btn then return end
+    if collapsed then
+        btn:SetNormalTexture("Interface\\Buttons\\UI-Panel-ExpandButton-Up")
+        btn:SetPushedTexture("Interface\\Buttons\\UI-Panel-ExpandButton-Down")
+    else
+        btn:SetNormalTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Up")
+        btn:SetPushedTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Down")
+    end
+    if FP.CropButtonTextures then FP:CropButtonTextures(btn, 0.15) end
+end
+
 local hud = CreateFrame("Frame", "NexusKitReagentHUD", UIParent, "BackdropTemplate")
-hud:SetSize(256, 54)
+hud:SetSize(RHUD_DEFAULT_W, 54)
 hud:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 18, -220)
 if hud.SetDontSavePosition then hud:SetDontSavePosition(true) end
 hud:SetBackdrop({
@@ -3881,28 +3960,35 @@ hud:SetBackdrop({
 hud:SetBackdropColor(0.05, 0.07, 0.10, 0.92)
 hud:SetBackdropBorderColor(TRACKED.r, TRACKED.g, TRACKED.b, 0.72)
 hud:SetMovable(true)
+hud:SetResizable(true)
+ApplyReagentHudResizeBounds(hud, RHUD_MIN_W, RHUD_MIN_H, RHUD_MAX_W, RHUD_MAX_H)
 hud:EnableMouse(true)
+hud:EnableMouseWheel(true)
 hud:SetClampedToScreen(true)
 hud:RegisterForDrag("LeftButton")
-hud:SetScript("OnDragStart", function(self)
+
+local function IsReagentHudLocked()
     local s = GetSettings()
     local locked = s.reagentHudLocked
     if locked == nil then locked = s.locked ~= false end
-    if locked then return end
-    self.isDragging = true
-    self:StartMoving()
-end)
-hud:SetScript("OnDragStop", function(self)
-    self.isDragging = false
-    self:StopMovingOrSizing()
-    if NexusKitDB and NexusKitDB.settings then
-        local ux, uy = UIParent:GetCenter()
-        local fx, fy = self:GetCenter()
-        if ux and uy and fx and fy then
-            NexusKitDB.settings.reagentHudPos = { x = fx - ux, y = fy - uy }
-        end
-    end
-end)
+    return locked == true
+end
+
+local function StartReagentHudDrag()
+    if IsReagentHudLocked() then return end
+    hud.isDragging = true
+    hud:StartMoving()
+end
+
+local function StopReagentHudDrag()
+    hud.isDragging = false
+    hud:StopMovingOrSizing()
+    PinReagentHudTopLeft(hud)
+    SaveReagentHudPos(hud)
+end
+
+hud:SetScript("OnDragStart", function() StartReagentHudDrag() end)
+hud:SetScript("OnDragStop", function() StopReagentHudDrag() end)
 hud:Hide()
 
 hud.headerBg = hud:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -3917,13 +4003,21 @@ hud.divider:SetPoint("TOPRIGHT", -1, -24)
 hud.divider:SetHeight(1)
 hud.divider:SetColorTexture(TRACKED.r, TRACKED.g, TRACKED.b, 0.45)
 
-local hudTitle = hud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-hudTitle:SetPoint("TOPLEFT", 10, -6)
-hudTitle:SetTextColor(TRACKED.r, TRACKED.g, TRACKED.b, 1)
+local hudCollapseBtn = CreateFrame("Button", nil, hud)
+hudCollapseBtn:SetSize(16, 16)
+hudCollapseBtn:SetPoint("TOPRIGHT", -6, -4)
+hudCollapseBtn:SetHighlightTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Highlight")
+UpdateReagentHudCollapseVisual(hudCollapseBtn, false)
+
+local hudLockBtn = CreateFrame("Button", nil, hud)
+hudLockBtn:SetSize(16, 16)
+hudLockBtn:SetPoint("TOPRIGHT", hudCollapseBtn, "TOPLEFT", -3, 0)
+hudLockBtn:SetHighlightTexture("Interface\\Buttons\\LockButton-Highlight")
+if FP.CropButtonTextures then FP:CropButtonTextures(hudLockBtn, 0.15) end
 
 local hudClearBtn = CreateFrame("Button", nil, hud, "BackdropTemplate")
 hudClearBtn:SetSize(40, 16)
-hudClearBtn:SetPoint("TOPRIGHT", -6, -4)
+hudClearBtn:SetPoint("TOPRIGHT", hudLockBtn, "TOPLEFT", -4, 0)
 hudClearBtn:SetBackdrop({
     bgFile   = "Interface\\Buttons\\WHITE8x8",
     edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3951,17 +4045,107 @@ hudClearBtn:SetScript("OnClick", function()
     FP:SetTrackReagentFromInput("clear")
 end)
 
-local hudLockBtn = CreateFrame("Button", nil, hud)
-hudLockBtn:SetSize(16, 16)
-hudLockBtn:SetPoint("TOPRIGHT", hudClearBtn, "TOPLEFT", -4, 0)
-hudLockBtn:SetHighlightTexture("Interface\\Buttons\\LockButton-Highlight")
-if FP.CropButtonTextures then FP:CropButtonTextures(hudLockBtn, 0.15) end
+local hudTitle = hud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+hudTitle:SetPoint("TOPLEFT", 8, -6)
+hudTitle:SetPoint("RIGHT", hudClearBtn, "LEFT", -4, 0)
+hudTitle:SetJustifyH("LEFT")
+hudTitle:SetWordWrap(false)
+hudTitle:SetTextColor(TRACKED.r, TRACKED.g, TRACKED.b, 1)
+
+local function UpdateReagentTitleAnchor()
+    hudTitle:ClearAllPoints()
+    hudTitle:SetPoint("TOPLEFT", 8, -6)
+    if hudClearBtn:IsShown() then
+        hudTitle:SetPoint("RIGHT", hudClearBtn, "LEFT", -4, 0)
+    else
+        hudTitle:SetPoint("RIGHT", hudLockBtn, "LEFT", -4, 0)
+    end
+end
+
+function FP:ApplyReagentHudScale()
+    local s = GetSettings()
+    local scale = ClampReagentHudNum(s.reagentHudScale, 0.60, 1.40, 1.0)
+    hud:SetScale(scale)
+    RestoreReagentHudPos(hud)
+end
+
+local function AdjustReagentHudScale(delta)
+    if not NexusKitDB then return end
+    if type(NexusKitDB.settings) ~= "table" then NexusKitDB.settings = {} end
+    local cur = ClampReagentHudNum(NexusKitDB.settings.reagentHudScale, 0.60, 1.40, 1.0)
+    local nextVal = ClampReagentHudNum(math.floor((cur + delta) * 100 + 0.5) / 100, 0.60, 1.40, 1.0)
+    NexusKitDB.settings.reagentHudScale = nextVal
+    FP:ApplyReagentHudScale()
+end
+
+hud:SetScript("OnMouseWheel", function(_, delta)
+    if IsControlKeyDown and IsControlKeyDown() then
+        AdjustReagentHudScale(delta > 0 and 0.05 or -0.05)
+    end
+end)
+
+local hudResizer = CreateFrame("Button", nil, hud)
+hudResizer:SetSize(12, 12)
+hudResizer:SetPoint("BOTTOMRIGHT", -1, 1)
+hudResizer:SetFrameLevel((hud:GetFrameLevel() or 5) + 12)
+hudResizer:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+hudResizer:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+hudResizer:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+hudResizer:SetScript("OnMouseDown", function()
+    local s = GetSettings()
+    if IsReagentHudLocked() or s.reagentHudMinimized == true then return end
+    hud.isResizing = true
+    ApplyReagentHudResizeBounds(hud, RHUD_MIN_W, 48, RHUD_MAX_W, RHUD_MAX_H)
+    PinReagentHudTopLeft(hud)
+    hud:StartSizing("BOTTOMRIGHT")
+end)
+hudResizer:SetScript("OnMouseUp", function()
+    hud.isResizing = false
+    hud:StopMovingOrSizing()
+    PinReagentHudTopLeft(hud)
+    if NexusKitDB and NexusKitDB.settings then
+        local w = ClampReagentHudNum(hud:GetWidth(), RHUD_MIN_W, RHUD_MAX_W, RHUD_DEFAULT_W)
+        local h = hud:GetHeight() or 54
+        NexusKitDB.settings.reagentHudWidth = w
+        local cnt = hud.totalReagentCount or 0
+        local fullH = 33 + (cnt * 21)
+        if cnt > 1 and h < fullH - 8 then
+            NexusKitDB.settings.reagentHudMaxRows = math.max(1, math.floor((h - 33) / 21))
+        else
+            NexusKitDB.settings.reagentHudMaxRows = nil
+        end
+        SaveReagentHudPos(hud)
+    end
+    FP:RefreshTrackedReagentsHUD()
+end)
+
+hudCollapseBtn:SetScript("OnClick", function()
+    if not NexusKitDB then return end
+    if type(NexusKitDB.settings) ~= "table" then NexusKitDB.settings = {} end
+    local cur = NexusKitDB.settings.reagentHudMinimized == true
+    NexusKitDB.settings.reagentHudMinimized = not cur
+    PinReagentHudTopLeft(hud)
+    SaveReagentHudPos(hud)
+    FP:RefreshTrackedReagentsHUD()
+end)
+hudCollapseBtn:SetScript("OnEnter", function(self)
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
+        local L = FP.L or {}
+        local isMin = GetSettings().reagentHudMinimized == true
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(isMin and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), 0.15, 0.91, 1.0)
+        GameTooltip:AddLine(L["UI_RESIZE_SCALE_TIP"] or "Trascina l'angolo in basso a destra o usa Ctrl + Rotellina per ridimensionare.", 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end
+end)
+hudCollapseBtn:SetScript("OnLeave", function()
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
+        GameTooltip:Hide()
+    end
+end)
 
 local function UpdateHudLockVisual()
-    local s = GetSettings()
-    local locked = s.reagentHudLocked
-    if locked == nil then locked = s.locked ~= false end
-    if locked then
+    if IsReagentHudLocked() then
         hudLockBtn:SetNormalTexture("Interface\\Buttons\\LockButton-Locked-Up")
     else
         hudLockBtn:SetNormalTexture("Interface\\Buttons\\LockButton-Unlocked-Up")
@@ -3970,14 +4154,14 @@ end
 
 function FP:RefreshReagentHudLock()
     UpdateHudLockVisual()
+    FP:RefreshTrackedReagentsHUD()
 end
 
 hudLockBtn:SetScript("OnClick", function()
     local s = GetSettings()
-    local cur = s.reagentHudLocked
-    if cur == nil then cur = s.locked ~= false end
-    s.reagentHudLocked = not cur
+    s.reagentHudLocked = not IsReagentHudLocked()
     UpdateHudLockVisual()
+    FP:RefreshTrackedReagentsHUD()
     if s.reagentHudLocked then
         FP:Print("NexusKit: Finestra Reagenti Tracciati bloccata.")
     else
@@ -3988,15 +4172,12 @@ end)
 hudLockBtn:SetScript("OnEnter", function(self)
     if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        local s = GetSettings()
-        local locked = s.reagentHudLocked
-        if locked == nil then locked = s.locked ~= false end
-        if locked then
+        if IsReagentHudLocked() then
             GameTooltip:SetText("Finestra Reagenti: Bloccata", 1, 0.82, 0)
-            GameTooltip:AddLine("Clicca per sbloccare e trascinare la finestra.", 0.85, 0.85, 0.85, true)
+            GameTooltip:AddLine("Clicca per sbloccare, spostare o ridimensionare.", 0.85, 0.85, 0.85, true)
         else
             GameTooltip:SetText("Finestra Reagenti: Sbloccata", 0.4, 0.9, 1)
-            GameTooltip:AddLine("Trascina con il tasto sinistro per spostare.\nClicca per bloccare la posizione.", 0.85, 0.85, 0.85, true)
+            GameTooltip:AddLine("Trascina per spostare o l'angolo per ridimensionare.\nCtrl + Rotellina: cambia scala. Clicca per bloccare.", 0.85, 0.85, 0.85, true)
         end
         GameTooltip:Show()
     end
@@ -4106,26 +4287,8 @@ local function GetOrCreateHudRow(index)
     row:EnableMouse(true)
     row:EnableMouseWheel(true)
     row:RegisterForDrag("LeftButton")
-    row:SetScript("OnDragStart", function()
-        local s = GetSettings()
-        local locked = s.reagentHudLocked
-        if locked == nil then locked = s.locked ~= false end
-        if not locked then
-            hud.isDragging = true
-            hud:StartMoving()
-        end
-    end)
-    row:SetScript("OnDragStop", function()
-        hud.isDragging = false
-        hud:StopMovingOrSizing()
-        if NexusKitDB and NexusKitDB.settings then
-            local ux, uy = UIParent:GetCenter()
-            local fx, fy = hud:GetCenter()
-            if ux and uy and fx and fy then
-                NexusKitDB.settings.reagentHudPos = { x = fx - ux, y = fy - uy }
-            end
-        end
-    end)
+    row:SetScript("OnDragStart", function() StartReagentHudDrag() end)
+    row:SetScript("OnDragStop", function() StopReagentHudDrag() end)
 
     row:SetScript("OnMouseUp", function(self, button)
         if button == "RightButton" and self.entry then
@@ -4149,6 +4312,10 @@ local function GetOrCreateHudRow(index)
     end)
 
     row:SetScript("OnMouseWheel", function(self, delta)
+        if IsControlKeyDown and IsControlKeyDown() then
+            AdjustReagentHudScale(delta > 0 and 0.05 or -0.05)
+            return
+        end
         if not self.entry then return end
         local rec = self.entry
         local step = IsShiftKeyDown() and 5 or 1
@@ -4282,12 +4449,11 @@ end
 
 function FP:RefreshTrackedReagentsHUD()
     UpdateHudLockVisual()
-    if not hud.isDragging then
-        local pos = GetSettings().reagentHudPos
-        if type(pos) == "table" and IsSafeNum(pos.x) and IsSafeNum(pos.y) then
-            hud:ClearAllPoints()
-            hud:SetPoint("CENTER", UIParent, "CENTER", pos.x, pos.y)
-        end
+    local s = GetSettings()
+    local scale = ClampReagentHudNum(s.reagentHudScale, 0.60, 1.40, 1.0)
+    hud:SetScale(scale)
+    if not hud.isDragging and not hud.isResizing then
+        RestoreReagentHudPos(hud)
     end
 
     local tracked = NexusKitCharDB and NexusKitCharDB.trackedReagents
@@ -4304,15 +4470,52 @@ function FP:RefreshTrackedReagentsHUD()
     end
     table.sort(list, function(a, b) return (a.name or "") < (b.name or "") end)
 
+    hud.totalReagentCount = #list
+    local hudW = ClampReagentHudNum(s.reagentHudWidth, RHUD_MIN_W, RHUD_MAX_W, RHUD_DEFAULT_W)
+    hud:SetWidth(hudW)
+
+    local isMin = s.reagentHudMinimized == true
+    local locked = IsReagentHudLocked()
+    UpdateReagentHudCollapseVisual(hudCollapseBtn, isMin)
+
     local L = self.L or {}
-    hudTitle:SetText(L["REAGENT_HUD_TITLE"] or "Tracked Reagents")
+    local baseTitle = L["REAGENT_HUD_TITLE"] or "Tracked Reagents"
     hudClearLbl:SetText(L["REAGENT_HUD_CLEAR"] or "Clear")
     if self.FitButtonToText then
-        self:FitButtonToText(hudClearBtn, 40, 12, hudClearLbl, 76)
+        local maxClearW = (hudW < 195) and 42 or 76
+        local minClearW = (hudW < 195) and 28 or 40
+        local padClear = (hudW < 195) and 8 or 12
+        self:FitButtonToText(hudClearBtn, minClearW, padClear, hudClearLbl, maxClearW)
     end
+
+    if isMin then
+        hudClearBtn:Hide()
+        hud.divider:Hide()
+        if hud.emptyText then hud.emptyText:Hide() end
+        for _, r in ipairs(hudRows) do
+            r.entry = nil
+            r.isComplete = false
+            r:Hide()
+        end
+        if hudResizer then hudResizer:Hide() end
+        if #list > 0 then
+            hudTitle:SetText(string.format("%s (%d)", baseTitle, #list))
+        else
+            hudTitle:SetText(baseTitle)
+        end
+        UpdateReagentTitleAnchor()
+        ApplyReagentHudResizeBounds(hud, RHUD_MIN_W, RHUD_COLLAPSED_H, RHUD_MAX_W, RHUD_COLLAPSED_H)
+        hud:SetHeight(RHUD_COLLAPSED_H)
+        hud:Show()
+        return
+    end
+
+    hud.divider:Show()
 
     if #list == 0 then
         hudClearBtn:Hide()
+        UpdateReagentTitleAnchor()
+        hudTitle:SetText(baseTitle)
         for _, r in ipairs(hudRows) do
             r.entry = nil
             r.isComplete = false
@@ -4328,15 +4531,28 @@ function FP:RefreshTrackedReagentsHUD()
         end
         hud.emptyText:SetText(L["REAGENT_HUD_EMPTY_TIP"] or "Nessun reagente (Alt+Click per tracciare)")
         hud.emptyText:Show()
+        ApplyReagentHudResizeBounds(hud, RHUD_MIN_W, 48, RHUD_MAX_W, RHUD_MAX_H)
         hud:SetHeight(48)
+        if hudResizer then
+            if locked then hudResizer:Hide() else hudResizer:Show() end
+        end
         hud:Show()
         return
     end
 
     if hud.emptyText then hud.emptyText:Hide() end
     hudClearBtn:Show()
+    UpdateReagentTitleAnchor()
 
-    for i, rec in ipairs(list) do
+    local maxRows = IsSafeNum(s.reagentHudMaxRows) and math.max(1, math.min(s.reagentHudMaxRows, #list)) or #list
+    if maxRows < #list then
+        hudTitle:SetText(string.format("%s (%d/%d)", baseTitle, maxRows, #list))
+    else
+        hudTitle:SetText(baseTitle)
+    end
+
+    for i = 1, maxRows do
+        local rec = list[i]
         local row = GetOrCreateHudRow(i)
         row.entry = rec
         row.icon:SetTexture(rec.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -4398,13 +4614,17 @@ function FP:RefreshTrackedReagentsHUD()
         row:Show()
     end
 
-    for i = #list + 1, #hudRows do
+    for i = maxRows + 1, #hudRows do
         hudRows[i].entry = nil
         hudRows[i].isComplete = false
         hudRows[i]:Hide()
     end
 
-    hud:SetHeight(33 + (#list * 21))
+    ApplyReagentHudResizeBounds(hud, RHUD_MIN_W, RHUD_MIN_H, RHUD_MAX_W, RHUD_MAX_H)
+    hud:SetHeight(33 + (maxRows * 21))
+    if hudResizer then
+        if locked then hudResizer:Hide() else hudResizer:Show() end
+    end
     hud:Show()
 end
 

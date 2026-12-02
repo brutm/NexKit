@@ -1441,6 +1441,20 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
+            kind = "slider", key = "todoFrameScale", default = 1.0, min = 0.60, max = 1.40, step = 0.05, fmt = "%.2fx",
+            labelKey = "SETTING_TODO_SCALE", tipKey = "SETTING_TODO_SCALE_TIP", fallback = "To-Do List window scale",
+            onChange = function()
+                if FP.ApplyTodoScale then FP:ApplyTodoScale() end
+            end,
+        },
+        {
+            kind = "slider", key = "todoHudScale", default = 1.0, min = 0.60, max = 1.40, step = 0.05, fmt = "%.2fx",
+            labelKey = "SETTING_TODO_HUD_SCALE", tipKey = "SETTING_TODO_HUD_SCALE_TIP", fallback = "To-Do Notes HUD scale",
+            onChange = function()
+                if FP.ApplyTodoScale then FP:ApplyTodoScale() end
+            end,
+        },
+        {
             kind = "checkbox", key = "enableQuestStarterAlert", default = true,
             labelKey = "SETTING_QUEST_STARTER_ALERT", tipKey = "SETTING_QUEST_STARTER_ALERT_TIP", fallback = "Quest-starter item alert",
         },
@@ -1788,7 +1802,14 @@ local SETTINGS_CONTROLS = {
             kind = "checkbox", key = "reagentHudLocked", default = false,
             labelKey = "SETTING_PROF_HUD_LOCKED", tipKey = "SETTING_PROF_HUD_LOCKED_TIP", fallback = "Lock tracked reagents HUD",
             onChange = function()
-                if FP.RefreshTrackedReagentsHUD then FP:RefreshTrackedReagentsHUD() end
+                if FP.RefreshReagentHudLock then FP:RefreshReagentHudLock() elseif FP.RefreshTrackedReagentsHUD then FP:RefreshTrackedReagentsHUD() end
+            end,
+        },
+        {
+            kind = "slider", key = "reagentHudScale", default = 1.0, min = 0.60, max = 1.40, step = 0.05, fmt = "%.2fx",
+            labelKey = "SETTING_REAGENT_HUD_SCALE", tipKey = "SETTING_REAGENT_HUD_SCALE_TIP", fallback = "Tracked Reagents HUD scale",
+            onChange = function()
+                if FP.ApplyReagentHudScale then FP:ApplyReagentHudScale() end
             end,
         },
         {

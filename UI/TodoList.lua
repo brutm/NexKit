@@ -9,6 +9,106 @@ if FP.SyncAccentTable then FP:SyncAccentTable(ACCENT) end
 local currentScope = "char" -- "char" or "global"
 local currentFilter = "all" -- "all", "active", "done"
 
+local TODO_MIN_W, TODO_MIN_H = 270, 200
+local TODO_MAX_W, TODO_MAX_H = 760, 820
+local TODO_DEFAULT_W, TODO_DEFAULT_H = 430, 500
+local TODO_COLLAPSED_H = 36
+
+local HUD_MIN_W, HUD_MIN_H = 145, 47
+local HUD_MAX_W, HUD_MAX_H = 440, 320
+local HUD_DEFAULT_W = 236
+local HUD_COLLAPSED_H = 22
+
+local function IsSafeNum(v)
+    return type(v) == "number"
+end
+
+local function ClampNum(val, lo, hi, fallback)
+    if not IsSafeNum(val) then return fallback end
+    if val < lo then return lo end
+    if val > hi then return hi end
+    return val
+end
+
+local function PinFrameTopLeft(f)
+    if not f or not f.GetLeft then return end
+    local left, top = f:GetLeft(), f:GetTop()
+    if IsSafeNum(left) and IsSafeNum(top) then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    end
+end
+
+local function SaveScaledFramePos(f, settingsKey)
+    if not f or not (NexusKitDB and NexusKitDB.settings) then return end
+    local s = (f.GetScale and f:GetScale()) or 1
+    if not IsSafeNum(s) or s <= 0 then s = 1 end
+    local ux, uy = UIParent:GetCenter()
+    local fx, fy = f:GetCenter()
+    local left, top = f:GetLeft(), f:GetTop()
+    if IsSafeNum(left) and IsSafeNum(top) then
+        NexusKitDB.settings[settingsKey] = {
+            left = left * s,
+            top  = top * s,
+            x    = (IsSafeNum(ux) and IsSafeNum(fy) and IsSafeNum(fx)) and (fx * s - ux) or nil,
+            y    = (IsSafeNum(uy) and IsSafeNum(fy)) and (fy * s - uy) or nil,
+        }
+    end
+end
+
+local function RestoreScaledFramePos(f, settingsKey)
+    if not f or not (NexusKitDB and NexusKitDB.settings) then return false end
+    local pos = NexusKitDB.settings[settingsKey]
+    if type(pos) ~= "table" then return false end
+    local s = (f.GetScale and f:GetScale()) or 1
+    if not IsSafeNum(s) or s <= 0 then s = 1 end
+    if IsSafeNum(pos.left) and IsSafeNum(pos.top) then
+        f:ClearAllPoints()
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", pos.left / s, pos.top / s)
+        return true
+    elseif IsSafeNum(pos.x) and IsSafeNum(pos.y) then
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "CENTER", pos.x / s, pos.y / s)
+        return true
+    end
+    return false
+end
+
+local function ApplyResizeBoundsCompat(f, minW, minH, maxW, maxH)
+    if f.SetResizeBounds then
+        f:SetResizeBounds(minW, minH, maxW, maxH)
+    elseif f.SetMinResize then
+        f:SetMinResize(minW, minH)
+        if f.SetMaxResize then
+            f:SetMaxResize(maxW, maxH)
+        end
+    end
+end
+
+local function UpdateCollapseBtnTextures(btn, isCollapsed)
+    if not btn then return end
+    if isCollapsed then
+        btn:SetNormalTexture("Interface\\Buttons\\UI-Panel-ExpandButton-Up")
+        btn:SetPushedTexture("Interface\\Buttons\\UI-Panel-ExpandButton-Down")
+    else
+        btn:SetNormalTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Up")
+        btn:SetPushedTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Down")
+    end
+    if FP.CropButtonTextures then FP:CropButtonTextures(btn, 0.15) end
+end
+
+local function CreateResizeGrip(parentFrame, size, onMouseDown, onMouseUp)
+    local grip = CreateFrame("Button", nil, parentFrame)
+    grip:SetSize(size, size)
+    grip:SetFrameLevel((parentFrame:GetFrameLevel() or 5) + 12)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    grip:SetScript("OnMouseDown", onMouseDown)
+    grip:SetScript("OnMouseUp", onMouseUp)
+    return grip
+end
+
 -------------------------------------------------------------------------------
 -- DB Helpers
 -------------------------------------------------------------------------------
@@ -47,7 +147,7 @@ end
 -- Main UI Frame
 -------------------------------------------------------------------------------
 local todoFrame = CreateFrame("Frame", "NexusKitTodoFrame", UIParent, "BackdropTemplate")
-todoFrame:SetSize(430, 500)
+todoFrame:SetSize(TODO_DEFAULT_W, TODO_DEFAULT_H)
 todoFrame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
 todoFrame:SetBackdrop({
     bgFile   = "Interface\\Buttons\\WHITE8x8",
@@ -59,11 +159,22 @@ todoFrame:SetBackdropColor(0.06, 0.08, 0.12, 0.96)
 todoFrame:SetBackdropBorderColor(0.22, 0.25, 0.30, 1)
 todoFrame:SetFrameStrata("HIGH")
 todoFrame:SetMovable(true)
+todoFrame:SetResizable(true)
+ApplyResizeBoundsCompat(todoFrame, TODO_MIN_W, TODO_MIN_H, TODO_MAX_W, TODO_MAX_H)
 todoFrame:EnableMouse(true)
+todoFrame:EnableMouseWheel(true)
 todoFrame:SetClampedToScreen(true)
 todoFrame:RegisterForDrag("LeftButton")
-todoFrame:SetScript("OnDragStart", function(self) self:StartMoving() end)
-todoFrame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+todoFrame:SetScript("OnDragStart", function(self)
+    self.isDragging = true
+    self:StartMoving()
+end)
+todoFrame:SetScript("OnDragStop", function(self)
+    self.isDragging = false
+    self:StopMovingOrSizing()
+    PinFrameTopLeft(self)
+    SaveScaledFramePos(self, "todoFramePos")
+end)
 todoFrame:Hide()
 
 _G["NexusKitTodoFrame"] = todoFrame
@@ -88,15 +199,24 @@ headerDiv:SetPoint("TOPRIGHT", -4, -32)
 headerDiv:SetHeight(1)
 headerDiv:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 0.40)
 
-local titleFs = todoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-titleFs:SetPoint("TOPLEFT", 12, -10)
-titleFs:SetText("|cff00ff96NexusKit|r — " .. ((FP.L and FP.L["TODO_TITLE"]) or "To-Do List & Goals"))
-titleFs:SetTextColor(1, 1, 1, 1)
-
 local closeBtn = CreateFrame("Button", nil, todoFrame, "UIPanelCloseButton")
 closeBtn:SetSize(22, 22)
 closeBtn:SetPoint("TOPRIGHT", -5, -6)
 closeBtn:SetScript("OnClick", function() todoFrame:Hide() end)
+
+local todoMinimizeBtn = CreateFrame("Button", nil, todoFrame)
+todoMinimizeBtn:SetSize(20, 20)
+todoMinimizeBtn:SetPoint("RIGHT", closeBtn, "LEFT", -2, 0)
+todoMinimizeBtn:SetHighlightTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Highlight")
+UpdateCollapseBtnTextures(todoMinimizeBtn, false)
+
+local titleFs = todoFrame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+titleFs:SetPoint("TOPLEFT", 12, -10)
+titleFs:SetPoint("RIGHT", todoMinimizeBtn, "LEFT", -6, 0)
+titleFs:SetJustifyH("LEFT")
+titleFs:SetWordWrap(false)
+titleFs:SetText("|cff00ff96NexusKit|r — " .. ((FP.L and FP.L["TODO_TITLE"]) or "To-Do List & Goals"))
+titleFs:SetTextColor(1, 1, 1, 1)
 
 -------------------------------------------------------------------------------
 -- Scope Tabs (Personaggio vs Account)
@@ -623,12 +743,12 @@ bottomDiv:SetHeight(1)
 bottomDiv:SetColorTexture(0.20, 0.24, 0.30, 0.70)
 
 local statusFs = todoFrame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-statusFs:SetPoint("BOTTOMLEFT", 12, 12)
+statusFs:SetPoint("BOTTOMLEFT", 12, 14)
 statusFs:SetText("0 attive, 0 completate")
 
 local hudCheckBtn = CreateFrame("CheckButton", nil, todoFrame, "UICheckButtonTemplate")
 hudCheckBtn:SetSize(20, 20)
-hudCheckBtn:SetPoint("LEFT", statusFs, "RIGHT", 16, 0)
+hudCheckBtn:SetPoint("LEFT", statusFs, "RIGHT", 14, 0)
 local hudCheckLbl = hudCheckBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 hudCheckLbl:SetPoint("LEFT", hudCheckBtn, "RIGHT", 2, 0)
 hudCheckLbl:SetText((FP.L and FP.L["TODO_SHOW_HUD"]) or "On-screen HUD")
@@ -641,7 +761,7 @@ end)
 
 local clearDoneBtn = CreateFrame("Button", nil, todoFrame, "BackdropTemplate")
 clearDoneBtn:SetSize(120, 20)
-clearDoneBtn:SetPoint("BOTTOMRIGHT", -12, 10)
+clearDoneBtn:SetPoint("BOTTOMRIGHT", -18, 10)
 clearDoneBtn:SetBackdrop({
     bgFile   = "Interface\\Buttons\\WHITE8x8",
     edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -670,11 +790,195 @@ clearDoneBtn:SetScript("OnClick", function()
     FP:ClearDoneTodoTasks(currentScope)
 end)
 
+local todoBodyRegions = {
+    headerDiv, tabChar, tabGlobal, fAll, fActive, fDone,
+    inputBar, scrollFrame, bottomDiv, statusFs, hudCheckBtn, clearDoneBtn,
+}
+
+local todoResizer
+local LayoutTodoFrameControls
+
+local function UpdateTodoStatusText(w)
+    local a = statusFs.activeCount or 0
+    local d = statusFs.doneCount or 0
+    local compact = (w or 430) < 380
+    if compact then
+        statusFs:SetText(string.format("%d/%d", a, a + d))
+        hudCheckLbl:SetText("HUD")
+    else
+        statusFs:SetText(string.format("%d attive, %d completate", a, d))
+        hudCheckLbl:SetText((FP.L and FP.L["TODO_SHOW_HUD"]) or "On-screen HUD")
+    end
+end
+
+LayoutTodoFrameControls = function()
+    local s = GetSettings()
+    if s.todoFrameMinimized == true then return end
+
+    local w = todoFrame:GetWidth() or TODO_DEFAULT_W
+    if w < TODO_MIN_W then w = TODO_MIN_W end
+    local innerW = w - 24
+    local compact = w < 420
+
+    tabChar:ClearAllPoints()
+    tabGlobal:ClearAllPoints()
+    fAll:ClearAllPoints()
+    fActive:ClearAllPoints()
+    fDone:ClearAllPoints()
+    inputBar:ClearAllPoints()
+    scrollFrame:ClearAllPoints()
+
+    if compact then
+        local tabW = math.max(96, math.floor((innerW - 6) * 0.5))
+        tabChar:SetSize(tabW, 20)
+        tabChar:SetPoint("TOPLEFT", 12, -38)
+        tabGlobal:SetSize(tabW, 20)
+        tabGlobal:SetPoint("LEFT", tabChar, "RIGHT", 6, 0)
+
+        local fW = math.max(58, math.floor((innerW - 8) / 3))
+        fAll:SetSize(fW, 18)
+        fAll:SetPoint("TOPLEFT", 12, -62)
+        fActive:SetSize(fW, 18)
+        fActive:SetPoint("LEFT", fAll, "RIGHT", 4, 0)
+        fDone:SetSize(fW, 18)
+        fDone:SetPoint("LEFT", fActive, "RIGHT", 4, 0)
+
+        inputBar:SetPoint("TOPLEFT", 12, -85)
+        inputBar:SetPoint("TOPRIGHT", -12, -85)
+        addBtn:SetWidth(w < 340 and 54 or 66)
+
+        scrollFrame:SetPoint("TOPLEFT", 12, -118)
+        scrollFrame:SetPoint("BOTTOMRIGHT", -30, 42)
+    else
+        tabChar:SetSize(110, 22)
+        tabChar:SetPoint("TOPLEFT", 12, -40)
+        tabGlobal:SetSize(110, 22)
+        tabGlobal:SetPoint("LEFT", tabChar, "RIGHT", 6, 0)
+
+        fAll:SetSize(56, 20)
+        fAll:SetPoint("LEFT", tabGlobal, "RIGHT", 12, 0)
+        fActive:SetSize(56, 20)
+        fActive:SetPoint("LEFT", fAll, "RIGHT", 4, 0)
+        fDone:SetSize(56, 20)
+        fDone:SetPoint("LEFT", fActive, "RIGHT", 4, 0)
+
+        inputBar:SetPoint("TOPLEFT", 12, -68)
+        inputBar:SetPoint("TOPRIGHT", -12, -68)
+        addBtn:SetWidth(72)
+
+        scrollFrame:SetPoint("TOPLEFT", 12, -104)
+        scrollFrame:SetPoint("BOTTOMRIGHT", -32, 42)
+    end
+
+    UpdateTodoStatusText(w)
+    hudCheckBtn:ClearAllPoints()
+    hudCheckBtn:SetPoint("LEFT", statusFs, "RIGHT", compact and 8 or 14, 0)
+    local clearW = compact and math.max(82, math.min(112, math.floor(w * 0.28))) or 120
+    clearDoneBtn:SetSize(clearW, 20)
+
+    local sfW = scrollFrame:GetWidth()
+    local childW = (IsSafeNum(sfW) and sfW > 80) and (sfW - 2) or (w - 44)
+    scrollChild:SetWidth(math.max(160, childW))
+    if emptyFs then
+        emptyFs:SetWidth(math.max(150, childW - 12))
+    end
+end
+
+local function ApplyTodoFrameMinimized(collapse, skipSave)
+    local s = GetSettings()
+    local isMin = collapse and true or false
+    if not skipSave and NexusKitDB and NexusKitDB.settings then
+        NexusKitDB.settings.todoFrameMinimized = isMin
+    end
+
+    UpdateCollapseBtnTextures(todoMinimizeBtn, isMin)
+
+    if isMin then
+        for _, reg in ipairs(todoBodyRegions) do
+            if reg and reg.Hide then reg:Hide() end
+        end
+        if todoResizer then todoResizer:Hide() end
+        ApplyResizeBoundsCompat(todoFrame, TODO_MIN_W, TODO_COLLAPSED_H, TODO_MAX_W, TODO_COLLAPSED_H)
+        PinFrameTopLeft(todoFrame)
+        todoFrame:SetHeight(TODO_COLLAPSED_H)
+    else
+        ApplyResizeBoundsCompat(todoFrame, TODO_MIN_W, TODO_MIN_H, TODO_MAX_W, TODO_MAX_H)
+        local targetH = ClampNum(s.todoFrameHeight, TODO_MIN_H, TODO_MAX_H, TODO_DEFAULT_H)
+        PinFrameTopLeft(todoFrame)
+        todoFrame:SetHeight(targetH)
+        for _, reg in ipairs(todoBodyRegions) do
+            if reg and reg.Show then reg:Show() end
+        end
+        if todoResizer then todoResizer:Show() end
+        LayoutTodoFrameControls()
+    end
+
+    if not skipSave then
+        SaveScaledFramePos(todoFrame, "todoFramePos")
+    end
+end
+
+todoResizer = CreateResizeGrip(todoFrame, 16, function()
+    local s = GetSettings()
+    if s.todoFrameMinimized == true then return end
+    todoFrame.isResizing = true
+    PinFrameTopLeft(todoFrame)
+    todoFrame:StartSizing("BOTTOMRIGHT")
+end, function()
+    todoFrame.isResizing = false
+    todoFrame:StopMovingOrSizing()
+    PinFrameTopLeft(todoFrame)
+    if NexusKitDB and NexusKitDB.settings then
+        NexusKitDB.settings.todoFrameWidth = ClampNum(todoFrame:GetWidth(), TODO_MIN_W, TODO_MAX_W, TODO_DEFAULT_W)
+        if NexusKitDB.settings.todoFrameMinimized ~= true then
+            NexusKitDB.settings.todoFrameHeight = ClampNum(todoFrame:GetHeight(), TODO_MIN_H, TODO_MAX_H, TODO_DEFAULT_H)
+        end
+        SaveScaledFramePos(todoFrame, "todoFramePos")
+    end
+    LayoutTodoFrameControls()
+    if todoFrame:IsShown() then
+        FP:RefreshTodoListUI()
+    end
+end)
+todoResizer:SetPoint("BOTTOMRIGHT", -3, 3)
+
+todoFrame:SetScript("OnSizeChanged", function(self)
+    if self.isResizing then
+        LayoutTodoFrameControls()
+    end
+end)
+
+todoMinimizeBtn:SetScript("OnClick", function()
+    local cur = GetSettings().todoFrameMinimized == true
+    ApplyTodoFrameMinimized(not cur, false)
+    if not (GetSettings().todoFrameMinimized == true) then
+        FP:RefreshTodoListUI()
+    end
+end)
+todoMinimizeBtn:SetScript("OnEnter", function(self)
+    local L = FP.L or {}
+    local isMin = GetSettings().todoFrameMinimized == true
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(isMin and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), 0, 1, 0.59)
+    GameTooltip:AddLine(L["UI_RESIZE_SCALE_TIP"] or "Puoi anche trascinare l'angolo in basso a destra o usare Ctrl + Rotellina per ridimensionare.", 0.85, 0.85, 0.85, true)
+    GameTooltip:Show()
+end)
+todoMinimizeBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+todoFrame:SetScript("OnMouseWheel", function(self, delta)
+    if not (IsControlKeyDown and IsControlKeyDown()) then return end
+    EnsureTodoTables()
+    local cur = ClampNum(GetSettings().todoFrameScale, 0.60, 1.40, 1.0)
+    local nextVal = ClampNum(math.floor((cur + (delta > 0 and 0.05 or -0.05)) * 100 + 0.5) / 100, 0.60, 1.40, 1.0)
+    NexusKitDB.settings.todoFrameScale = nextVal
+    if FP.ApplyTodoScale then FP:ApplyTodoScale() end
+end)
+
 -------------------------------------------------------------------------------
 -- Floating Mini-HUD (Promemoria a Schermo / To-Do Notes)
 -------------------------------------------------------------------------------
 local todoHud = CreateFrame("Frame", "NexusKitTodoHUD", UIParent, "BackdropTemplate")
-todoHud:SetSize(236, 48)
+todoHud:SetSize(HUD_DEFAULT_W, 48)
 todoHud:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 18, -320)
 if todoHud.SetDontSavePosition then todoHud:SetDontSavePosition(true) end
 todoHud:SetBackdrop({
@@ -686,17 +990,14 @@ todoHud:SetBackdrop({
 todoHud:SetBackdropColor(0.05, 0.07, 0.10, 0.92)
 todoHud:SetBackdropBorderColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.70)
 todoHud:SetMovable(true)
+todoHud:SetResizable(true)
+ApplyResizeBoundsCompat(todoHud, HUD_MIN_W, HUD_MIN_H, HUD_MAX_W, HUD_MAX_H)
 todoHud:EnableMouse(true)
+todoHud:EnableMouseWheel(true)
 todoHud:SetClampedToScreen(true)
 
 local function SaveHudPosition()
-    if NexusKitDB and NexusKitDB.settings then
-        local ux, uy = UIParent:GetCenter()
-        local fx, fy = todoHud:GetCenter()
-        if ux and uy and fx and fy then
-            NexusKitDB.settings.todoHudPos = { x = fx - ux, y = fy - uy }
-        end
-    end
+    SaveScaledFramePos(todoHud, "todoHudPos")
 end
 
 todoHud:RegisterForDrag("LeftButton")
@@ -709,6 +1010,7 @@ end)
 todoHud:SetScript("OnDragStop", function(self)
     self.isDragging = false
     self:StopMovingOrSizing()
+    PinFrameTopLeft(self)
     SaveHudPosition()
 end)
 todoHud:Hide()
@@ -718,11 +1020,6 @@ todoHud.headerBg:SetPoint("TOPLEFT", 1, -1)
 todoHud.headerBg:SetPoint("TOPRIGHT", -1, -1)
 todoHud.headerBg:SetHeight(20)
 todoHud.headerBg:SetColorTexture(ACCENT.r * 0.18, ACCENT.g * 0.18, ACCENT.b * 0.18, 0.55)
-
-local hudTitle = todoHud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-hudTitle:SetPoint("TOPLEFT", 8, -4)
-hudTitle:SetText((FP.L and FP.L["TODO_HUD_TITLE"]) or "To-Do Notes")
-hudTitle:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
 
 -- Options Button (Native Blizzard UI-OptionsButton cog)
 local hudOpenBtn = CreateFrame("Button", nil, todoHud)
@@ -743,9 +1040,24 @@ hudOpenBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 -- Lock/Unlock Padlock Button
 local hudLockBtn = CreateFrame("Button", nil, todoHud)
 hudLockBtn:SetSize(14, 14)
-hudLockBtn:SetPoint("TOPRIGHT", hudOpenBtn, "TOPLEFT", -3, 0)
+hudLockBtn:SetPoint("TOPRIGHT", hudOpenBtn, "TOPLEFT", -2, 0)
 hudLockBtn:SetHighlightTexture("Interface\\Buttons\\LockButton-Highlight")
 if FP.CropButtonTextures then FP:CropButtonTextures(hudLockBtn, 0.15) end
+
+-- Minimize/Collapse Button
+local hudCollapseBtn = CreateFrame("Button", nil, todoHud)
+hudCollapseBtn:SetSize(14, 14)
+hudCollapseBtn:SetPoint("TOPRIGHT", hudLockBtn, "TOPLEFT", -2, 0)
+hudCollapseBtn:SetHighlightTexture("Interface\\Buttons\\UI-Panel-CollapseButton-Highlight")
+UpdateCollapseBtnTextures(hudCollapseBtn, false)
+
+local hudTitle = todoHud:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+hudTitle:SetPoint("TOPLEFT", 8, -4)
+hudTitle:SetPoint("RIGHT", hudCollapseBtn, "LEFT", -3, 0)
+hudTitle:SetJustifyH("LEFT")
+hudTitle:SetWordWrap(false)
+hudTitle:SetText((FP.L and FP.L["TODO_HUD_TITLE"]) or "To-Do Notes")
+hudTitle:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
 
 local function UpdateHudLockVisual()
     local s = GetSettings()
@@ -757,10 +1069,66 @@ local function UpdateHudLockVisual()
     end
 end
 
+local todoHudResizer = CreateResizeGrip(todoHud, 12, function()
+    local s = GetSettings()
+    if s.todoHudLocked == true or s.todoHudMinimized == true then return end
+    todoHud.isResizing = true
+    ApplyResizeBoundsCompat(todoHud, HUD_MIN_W, HUD_MIN_H, HUD_MAX_W, HUD_MAX_H)
+    PinFrameTopLeft(todoHud)
+    todoHud:StartSizing("BOTTOMRIGHT")
+end, function()
+    todoHud.isResizing = false
+    todoHud:StopMovingOrSizing()
+    PinFrameTopLeft(todoHud)
+    if NexusKitDB and NexusKitDB.settings then
+        local w = ClampNum(todoHud:GetWidth(), HUD_MIN_W, HUD_MAX_W, HUD_DEFAULT_W)
+        local h = todoHud:GetHeight() or 48
+        NexusKitDB.settings.todoHudWidth = w
+        local autoCount = math.min(todoHud.activeTaskCount or 6, 6)
+        local fullH = 28 + (autoCount * 19)
+        if (todoHud.activeTaskCount or 0) > 1 and h < fullH - 8 then
+            NexusKitDB.settings.todoHudMaxRows = math.max(1, math.floor((h - 28) / 19))
+        else
+            NexusKitDB.settings.todoHudMaxRows = nil
+        end
+        SaveHudPosition()
+    end
+    FP:RefreshTodoHUD()
+end)
+todoHudResizer:SetPoint("BOTTOMRIGHT", -1, 1)
+
+hudCollapseBtn:SetScript("OnClick", function()
+    EnsureTodoTables()
+    local cur = GetSettings().todoHudMinimized == true
+    NexusKitDB.settings.todoHudMinimized = not cur
+    PinFrameTopLeft(todoHud)
+    SaveHudPosition()
+    FP:RefreshTodoHUD()
+end)
+hudCollapseBtn:SetScript("OnEnter", function(self)
+    local L = FP.L or {}
+    local isMin = GetSettings().todoHudMinimized == true
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(isMin and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), 0, 1, 0.59)
+    GameTooltip:AddLine(L["UI_RESIZE_SCALE_TIP"] or "Trascina l'angolo in basso a destra o usa Ctrl + Rotellina per ridimensionare.", 0.85, 0.85, 0.85, true)
+    GameTooltip:Show()
+end)
+hudCollapseBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+todoHud:SetScript("OnMouseWheel", function(_, delta)
+    if not (IsControlKeyDown and IsControlKeyDown()) then return end
+    EnsureTodoTables()
+    local cur = ClampNum(GetSettings().todoHudScale, 0.60, 1.40, 1.0)
+    local nextVal = ClampNum(math.floor((cur + (delta > 0 and 0.05 or -0.05)) * 100 + 0.5) / 100, 0.60, 1.40, 1.0)
+    NexusKitDB.settings.todoHudScale = nextVal
+    if FP.ApplyTodoScale then FP:ApplyTodoScale() end
+end)
+
 hudLockBtn:SetScript("OnClick", function()
     local s = GetSettings()
     s.todoHudLocked = not (s.todoHudLocked == true)
     UpdateHudLockVisual()
+    FP:RefreshTodoHUD()
     if s.todoHudLocked then
         FP:Print("NexusKit: Finestra Promemoria To-Do bloccata.")
     else
@@ -772,10 +1140,10 @@ hudLockBtn:SetScript("OnEnter", function(self)
     local s = GetSettings()
     if s.todoHudLocked == true then
         GameTooltip:SetText("Finestra To-Do Notes: Bloccata", 1, 0.82, 0)
-        GameTooltip:AddLine("Clicca per sbloccare e trascinare la finestra.", 0.85, 0.85, 0.85, true)
+        GameTooltip:AddLine("Clicca per sbloccare, spostare o ridimensionare.", 0.85, 0.85, 0.85, true)
     else
         GameTooltip:SetText("Finestra To-Do Notes: Sbloccata", 0.4, 0.9, 1)
-        GameTooltip:AddLine("Trascina con il tasto sinistro per spostare.\nClicca per bloccare la posizione.", 0.85, 0.85, 0.85, true)
+        GameTooltip:AddLine("Trascina per spostare o l'angolo per ridimensionare.\nCtrl + Rotellina: cambia scala. Clicca per bloccare.", 0.85, 0.85, 0.85, true)
     end
     GameTooltip:Show()
 end)
@@ -840,17 +1208,26 @@ local function GetOrCreateHudRow(idx)
     return r
 end
 
+function FP:ApplyTodoScale()
+    local s = GetSettings()
+    local frameScale = ClampNum(s.todoFrameScale, 0.60, 1.40, 1.0)
+    local hudScale = ClampNum(s.todoHudScale, 0.60, 1.40, 1.0)
+    todoFrame:SetScale(frameScale)
+    RestoreScaledFramePos(todoFrame, "todoFramePos")
+    todoHud:SetScale(hudScale)
+    RestoreScaledFramePos(todoHud, "todoHudPos")
+end
+
 function FP:RefreshTodoHUD()
     UpdateHudLockVisual()
-    if not todoHud.isDragging then
-        local pos = GetSettings().todoHudPos
-        if type(pos) == "table" and pos.x and pos.y then
-            todoHud:ClearAllPoints()
-            todoHud:SetPoint("CENTER", UIParent, "CENTER", pos.x, pos.y)
-        end
+    local s = GetSettings()
+    local hudScale = ClampNum(s.todoHudScale, 0.60, 1.40, 1.0)
+    todoHud:SetScale(hudScale)
+    if not todoHud.isDragging and not todoHud.isResizing then
+        RestoreScaledFramePos(todoHud, "todoHudPos")
     end
 
-    local show = GetSettings().showTodoHud == true
+    local show = s.showTodoHud == true
     if not show then
         todoHud:Hide()
         return
@@ -874,7 +1251,31 @@ function FP:RefreshTodoHUD()
         return
     end
 
-    local maxRows = math.min(#activeTasks, 6)
+    todoHud.activeTaskCount = #activeTasks
+    local hudW = ClampNum(s.todoHudWidth, HUD_MIN_W, HUD_MAX_W, HUD_DEFAULT_W)
+    todoHud:SetWidth(hudW)
+
+    local isMin = s.todoHudMinimized == true
+    local locked = s.todoHudLocked == true
+    UpdateCollapseBtnTextures(hudCollapseBtn, isMin)
+
+    local baseTitle = (FP.L and FP.L["TODO_HUD_TITLE"]) or "To-Do Notes"
+
+    if isMin then
+        for _, r in ipairs(hudRows) do
+            r.task = nil
+            r:Hide()
+        end
+        if todoHudResizer then todoHudResizer:Hide() end
+        hudTitle:SetText(string.format("%s (%d)", baseTitle, #activeTasks))
+        ApplyResizeBoundsCompat(todoHud, HUD_MIN_W, HUD_COLLAPSED_H, HUD_MAX_W, HUD_COLLAPSED_H)
+        todoHud:SetHeight(HUD_COLLAPSED_H)
+        todoHud:Show()
+        return
+    end
+
+    local capRows = IsSafeNum(s.todoHudMaxRows) and s.todoHudMaxRows or 6
+    local maxRows = math.min(#activeTasks, math.max(1, math.min(capRows, 12)))
     for i = 1, maxRows do
         local r = GetOrCreateHudRow(i)
         r.task = activeTasks[i]
@@ -886,7 +1287,17 @@ function FP:RefreshTodoHUD()
         hudRows[i]:Hide()
     end
 
+    if maxRows < #activeTasks then
+        hudTitle:SetText(string.format("%s (%d/%d)", baseTitle, maxRows, #activeTasks))
+    else
+        hudTitle:SetText(baseTitle)
+    end
+
+    ApplyResizeBoundsCompat(todoHud, HUD_MIN_W, HUD_MIN_H, HUD_MAX_W, HUD_MAX_H)
     todoHud:SetHeight(28 + (maxRows * 19))
+    if todoHudResizer then
+        if locked then todoHudResizer:Hide() else todoHudResizer:Show() end
+    end
     todoHud:Show()
 end
 
@@ -901,6 +1312,17 @@ function FP:RefreshTodoListUI()
 
     local s = GetSettings()
     hudCheckBtn:SetChecked(s.showTodoHud == true)
+
+    local frameScale = ClampNum(s.todoFrameScale, 0.60, 1.40, 1.0)
+    todoFrame:SetScale(frameScale)
+    if not todoFrame.isDragging and not todoFrame.isResizing then
+        RestoreScaledFramePos(todoFrame, "todoFramePos")
+        local w = ClampNum(s.todoFrameWidth, TODO_MIN_W, TODO_MAX_W, TODO_DEFAULT_W)
+        todoFrame:SetWidth(w)
+        ApplyTodoFrameMinimized(s.todoFrameMinimized == true, true)
+    else
+        LayoutTodoFrameControls()
+    end
 
     local list = GetTodoList(currentScope)
     local filtered = {}
@@ -928,7 +1350,9 @@ function FP:RefreshTodoListUI()
         end
     end
 
-    statusFs:SetText(string.format("%d attive, %d completate", activeCount, doneCount))
+    statusFs.activeCount = activeCount
+    statusFs.doneCount = doneCount
+    UpdateTodoStatusText(todoFrame:GetWidth() or TODO_DEFAULT_W)
 
     if #filtered == 0 then
         emptyFs:Show()
@@ -1120,6 +1544,9 @@ evFrame:RegisterEvent("PLAYER_LOGIN")
 evFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 evFrame:SetScript("OnEvent", function(self, event)
     EnsureTodoTables()
+    if FP.ApplyTodoScale then
+        FP:ApplyTodoScale()
+    end
     if FP.RefreshTodoHUD then
         FP:RefreshTodoHUD()
     end
