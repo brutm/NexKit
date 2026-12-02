@@ -1219,7 +1219,8 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
             end
 
             local rawName = (win.GetName and win:GetName()) or nameHint
-            if IsHudSkipName(rawName) then
+            local isSiblingBag = (not requireStrictPanel and IsSafeStr(rawName) and rawName:match("^ContainerFrame%d+$") ~= nil) and true or false
+            if IsHudSkipName(rawName) and not isSiblingBag then
                 return
             end
 
@@ -1264,7 +1265,10 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
                     label, wRank, safeWLvl, math.floor(wr - wl), math.floor(wt - wb))
             end
 
-            if not (wRank > pRank or (wRank == pRank and safeWLvl > pLvl)) then
+            -- Panel windows (e.g. PlayerSpellsFrame) and CombinedBags often both start at MEDIUM/L1
+            -- while internal panel artwork/buttons draw above bags; only require strict '>' for sibling bags.
+            local levelBeatsBag = isSiblingBag and (safeWLvl > pLvl) or (safeWLvl >= pLvl)
+            if not (wRank > pRank or (wRank == pRank and levelBeatsBag)) then
                 return
             end
 
