@@ -1897,7 +1897,7 @@ local function HandleSlashCommand(input)
                 NexusKitDB.settings.bagLegendPos = nil
                 NexusKitDB.settings.showBagLegend = true
                 if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
-                FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": posizione ripristinata sotto i gold.")
+                FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": posizione ripristinata.")
             else
                 local nextState = not (NexusKitDB.settings.showBagLegend ~= false)
                 NexusKitDB.settings.showBagLegend = nextState
