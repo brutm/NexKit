@@ -768,12 +768,14 @@ local function HideSlotOverlay(ov)
     ov.itemLink = nil
     ov.isTracked = false
     ov.isRecentLoot = false
+    ov.isDimmed = false
     ov.hasPrimarySemantic = false
     ov.shouldShowOv = nil
     ov.shouldShowBtn = nil
     ov.targetRef = nil
     ov.windowRef = nil
     if ov.glow then ov.glow:Hide() end
+    if ov.dimOverlay then ov.dimOverlay:Hide() end
     if ov.recentWash then ov.recentWash:Hide() end
     if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
     if ov.recentBadge then ov.recentBadge:Hide() end
@@ -853,6 +855,14 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
         corners[#corners + 1] = vBar
     end
     ov.recentCorners = corners
+
+    local dim = ov:CreateTexture(nil, "OVERLAY", nil, 5)
+    dim:SetTexture("Interface\\Buttons\\WHITE8x8")
+    dim:SetPoint("TOPLEFT", ov, "TOPLEFT", 1, -1)
+    dim:SetPoint("BOTTOMRIGHT", ov, "BOTTOMRIGHT", -1, 1)
+    dim:SetVertexColor(0.01, 0.02, 0.04, 0.78)
+    dim:Hide()
+    ov.dimOverlay = dim
 
     local rBadgeBg = ov:CreateTexture(nil, "OVERLAY", nil, 6)
     rBadgeBg:SetTexture("Interface\\Buttons\\WHITE8x8")
@@ -1108,12 +1118,66 @@ local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
     return true
 end
 
-local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot, preKeepInfo)
+local function DoesBagItemMatchFilter(filterKey, isRecentLoot, skillInfo, keepInfo, isTracked)
+    if not filterKey then return true end
+    if filterKey == "recent" then
+        return isRecentLoot == true
+    elseif filterKey == "recipe" then
+        return skillInfo ~= nil
+    elseif filterKey == "quest" then
+        return (keepInfo ~= nil and (keepInfo.isQuestTagged or keepInfo.hasActiveMatch)) and true or false
+    elseif filterKey == "keep" then
+        return keepInfo ~= nil and not (keepInfo.isQuestTagged or keepInfo.hasActiveMatch)
+    elseif filterKey == "tracked" then
+        return isTracked == true
+    end
+    return true
+end
+
+local function ApplyDimSlotOverlay(ov, isOccupied)
+    if not ov then return end
+    ov.isDimmed = true
+    ov.isRecentLoot = false
+    ov.hasPrimarySemantic = false
+    ov:SetBackdropBorderColor(0, 0, 0, 0)
+    if ov.glow then ov.glow:Hide() end
+    if ov.recentWash then ov.recentWash:Hide() end
+    if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
+    if ov.recentBadgeBg then ov.recentBadgeBg:Hide() end
+    if ov.recentBadge then ov.recentBadge:Hide() end
+    if ov.badge then ov.badge:Hide() end
+    if ov.badgeBg then ov.badgeBg:Hide() end
+    SetRecentCornerVisual(ov, false)
+    if ov.dimOverlay then
+        ov.dimOverlay:SetVertexColor(0.01, 0.02, 0.04, isOccupied and 0.78 or 0.45)
+        ov.dimOverlay:Show()
+    end
+    if ov.trackBtn then
+        ov.trackBtn.hovered = false
+        ov.shouldShowBtn = false
+        ov.trackBtn:Hide()
+    end
+    ov.shouldShowOv = true
+    ov:Show()
+end
+
+local function ApplyHighlightColor(ov, col, borderAlpha, glowAlpha)
+    ov:SetBackdropBorderColor(col.r, col.g, col.b, borderAlpha)
+    ov.glow:SetVertexColor(col.r, col.g, col.b, glowAlpha)
+    ov.glow:SetAlpha(borderAlpha >= 1.0 and 0.95 or 1)
+    ov.glow:Show()
+    ov.shouldShowOv = true
+    ov:Show()
+end
+
+local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot, preKeepInfo, filterKey)
     if not ov then return end
     ov.itemID = IsSafeNum(itemID) and itemID or nil
     ov.itemName = IsSafeStr(itemName) and itemName or nil
     ov.itemIcon = itemIcon
     ov.itemLink = IsSafeStr(itemLink) and itemLink or nil
+    ov.isDimmed = false
+    if ov.dimOverlay then ov.dimOverlay:Hide() end
 
     local isTracked = FP:IsReagentTracked(ov.itemID, ov.itemName)
     local keepInfo = preKeepInfo
@@ -1124,8 +1188,6 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     ov.isTracked = isTracked
     ov.keepInfo = keepInfo
     ov.skillInfo = skillInfo
-    ov.isRecentLoot = recent
-    ov.hasPrimarySemantic = (isTracked or keepInfo or skillInfo) and true or false
 
     -- Text badges ("SKILL", "TRACK", "QUEST") are permanently hidden per user request;
     -- only the compact "NEW" tag is rendered for latest-pickup items.
@@ -1135,44 +1197,53 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     local currentStrata = (ov.GetFrameStrata and ov:GetFrameStrata()) or "HIGH"
     local currentLevel = (ov.GetFrameLevel and ov:GetFrameLevel()) or 45
 
-    if isTracked then
-        ov:SetBackdropBorderColor(TRACKED.r, TRACKED.g, TRACKED.b, 0.95)
-        ov.glow:SetVertexColor(TRACKED.r, TRACKED.g, TRACKED.b, 0.85)
-        ov.glow:SetAlpha(1)
-        ov.glow:Show()
-        ov.shouldShowOv = true
-        ov:Show()
-    elseif keepInfo then
-        local qCol = (keepInfo.isQuestTagged or keepInfo.hasActiveMatch) and QUEST_ITEM or QUEST_KEEP
-        ov:SetBackdropBorderColor(qCol.r, qCol.g, qCol.b, 0.96)
-        ov.glow:SetVertexColor(qCol.r, qCol.g, qCol.b, 0.84)
-        ov.glow:SetAlpha(1)
-        ov.glow:Show()
-        ov.shouldShowOv = true
-        ov:Show()
-    elseif skillInfo then
-        local col = SKILL_COLORS[skillInfo.bestDiff] or RECIPE_SKILL
-        ov:SetBackdropBorderColor(col.r, col.g, col.b, 0.95)
-        ov.glow:SetVertexColor(col.r, col.g, col.b, 0.82)
-        ov.glow:SetAlpha(1)
-        ov.glow:Show()
-        ov.shouldShowOv = true
-        ov:Show()
-    elseif recent then
-        ov:SetBackdropBorderColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
-        ov.glow:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 0.95)
-        ov.glow:SetAlpha(0.95)
-        ov.glow:Show()
-        ov.shouldShowOv = true
-        ov:Show()
-    else
-        ov:SetBackdropBorderColor(0, 0, 0, 0)
-        ov.glow:Hide()
-        ov.shouldShowOv = false
-        ov:Hide()
+    if filterKey and not DoesBagItemMatchFilter(filterKey, recent, skillInfo, keepInfo, isTracked) then
+        ApplyDimSlotOverlay(ov, (ov.itemID ~= nil or ov.itemName ~= nil))
+        return
     end
 
-    if recent and ov.shouldShowOv then
+    local showRecentEffects = recent and (not filterKey or filterKey == "recent")
+    ov.isRecentLoot = showRecentEffects
+
+    if filterKey then
+        if filterKey == "tracked" then
+            ov.hasPrimarySemantic = true
+            ApplyHighlightColor(ov, TRACKED, 0.95, 0.85)
+        elseif filterKey == "quest" then
+            ov.hasPrimarySemantic = true
+            ApplyHighlightColor(ov, QUEST_ITEM, 0.96, 0.84)
+        elseif filterKey == "keep" then
+            ov.hasPrimarySemantic = true
+            ApplyHighlightColor(ov, QUEST_KEEP, 0.96, 0.84)
+        elseif filterKey == "recipe" then
+            ov.hasPrimarySemantic = true
+            local col = (skillInfo and SKILL_COLORS[skillInfo.bestDiff]) or RECIPE_SKILL
+            ApplyHighlightColor(ov, col, 0.95, 0.82)
+        elseif filterKey == "recent" then
+            ov.hasPrimarySemantic = false
+            ApplyHighlightColor(ov, RECENT_LOOT, 1.0, 0.95)
+        end
+    else
+        ov.hasPrimarySemantic = (isTracked or keepInfo or skillInfo) and true or false
+        if isTracked then
+            ApplyHighlightColor(ov, TRACKED, 0.95, 0.85)
+        elseif keepInfo then
+            local qCol = (keepInfo.isQuestTagged or keepInfo.hasActiveMatch) and QUEST_ITEM or QUEST_KEEP
+            ApplyHighlightColor(ov, qCol, 0.96, 0.84)
+        elseif skillInfo then
+            local col = SKILL_COLORS[skillInfo.bestDiff] or RECIPE_SKILL
+            ApplyHighlightColor(ov, col, 0.95, 0.82)
+        elseif recent then
+            ApplyHighlightColor(ov, RECENT_LOOT, 1.0, 0.95)
+        else
+            ov:SetBackdropBorderColor(0, 0, 0, 0)
+            ov.glow:Hide()
+            ov.shouldShowOv = false
+            ov:Hide()
+        end
+    end
+
+    if showRecentEffects and ov.shouldShowOv then
         if ov.recentWash then
             ov.recentWash:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
             ov.recentWash:SetAlpha(0.24)
@@ -1240,7 +1311,7 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
                         if ov.shouldShowBtn and ov.trackBtn and not ov.trackBtn:IsShown() then
                             ov.trackBtn:Show()
                         end
-                        if ov.isRecentLoot and ov:IsShown() then
+                        if not ov.isDimmed and ov.isRecentLoot and ov:IsShown() then
                             if not pulseWave then
                                 pulseWave = 0.5 + 0.5 * math.sin(((GetTime and GetTime()) or 0) * 5.2)
                             end
@@ -2938,18 +3009,49 @@ function FP:ClearRecentLootHighlights()
 end
 
 -------------------------------------------------------------------------------
--- 2c. Collapsible Bag Color Legend (docked next to open bag frames)
+-- 2c. Compact Bag Color Legend & Interactive Category Filter
 -------------------------------------------------------------------------------
 local BAG_LEGEND_ENTRIES = {
-    { color = RECENT_LOOT,  badgeText = "N", shortKey = "BAG_LEGEND_SHORT_RECENT",  shortFallback = "New",    labelKey = "BAG_LEGEND_RECENT",  tipKey = "BAG_LEGEND_RECENT_TIP",  fallback = "Latest pickup (NEW)",      fallbackTip = "Items collected in your most recent pickup batch." },
-    { color = RECIPE_SKILL,                  shortKey = "BAG_LEGEND_SHORT_RECIPE",  shortFallback = "Recipe", labelKey = "BAG_LEGEND_RECIPE",  tipKey = "BAG_LEGEND_RECIPE_TIP",  fallback = "Recipe / Skill-Up",        fallbackTip = "Profession reagents that craft skill-up recipes." },
-    { color = QUEST_ITEM,                    shortKey = "BAG_LEGEND_SHORT_QUEST",   shortFallback = "Quest",  labelKey = "BAG_LEGEND_QUEST",   tipKey = "BAG_LEGEND_QUEST_TIP",   fallback = "Quest Item (Active)",      fallbackTip = "Quest items, quest starters, or items needed for active quests." },
-    { color = QUEST_KEEP,                    shortKey = "BAG_LEGEND_SHORT_KEEP",    shortFallback = "Keep",   labelKey = "BAG_LEGEND_KEEP",    tipKey = "BAG_LEGEND_KEEP_TIP",    fallback = "Keep for Quest (No Sell)", fallbackTip = "Vendible items needed for zone or upcoming quests — do not sell!" },
-    { color = TRACKED,                       shortKey = "BAG_LEGEND_SHORT_TRACKED", shortFallback = "Track",  labelKey = "BAG_LEGEND_TRACKED", tipKey = "BAG_LEGEND_TRACKED_TIP", fallback = "Tracked Reagent [+]",      fallbackTip = "Reagents manually tracked with [+] / Alt+Click." },
+    { key = "recent",  color = RECENT_LOOT,  badgeText = "N", shortKey = "BAG_LEGEND_SHORT_RECENT",  shortFallback = "New",    labelKey = "BAG_LEGEND_RECENT",  tipKey = "BAG_LEGEND_RECENT_TIP",  fallback = "Latest pickup (NEW)",      fallbackTip = "Items collected in your most recent pickup batch." },
+    { key = "recipe",  color = RECIPE_SKILL,                  shortKey = "BAG_LEGEND_SHORT_RECIPE",  shortFallback = "Recipe", labelKey = "BAG_LEGEND_RECIPE",  tipKey = "BAG_LEGEND_RECIPE_TIP",  fallback = "Recipe / Skill-Up",        fallbackTip = "Profession reagents that craft skill-up recipes." },
+    { key = "quest",   color = QUEST_ITEM,                    shortKey = "BAG_LEGEND_SHORT_QUEST",   shortFallback = "Quest",  labelKey = "BAG_LEGEND_QUEST",   tipKey = "BAG_LEGEND_QUEST_TIP",   fallback = "Quest Item (Active)",      fallbackTip = "Quest items, quest starters, or items needed for active quests." },
+    { key = "keep",    color = QUEST_KEEP,                    shortKey = "BAG_LEGEND_SHORT_KEEP",    shortFallback = "Keep",   labelKey = "BAG_LEGEND_KEEP",    tipKey = "BAG_LEGEND_KEEP_TIP",    fallback = "Keep for Quest (No Sell)", fallbackTip = "Vendible items needed for zone or upcoming quests — do not sell!" },
+    { key = "tracked", color = TRACKED,                       shortKey = "BAG_LEGEND_SHORT_TRACKED", shortFallback = "Track",  labelKey = "BAG_LEGEND_TRACKED", tipKey = "BAG_LEGEND_TRACKED_TIP", fallback = "Tracked Reagent [+]",      fallbackTip = "Reagents manually tracked with [+] / Alt+Click." },
 }
 
 local bagLegend = nil
+local activeBagLegendFilter = nil
 local ApplyBagLegendLayout
+local UpdateBagLegendVisuals
+
+local function ShowBagLegendChipTooltip(row)
+    if not row or not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
+    local L = FP.L or {}
+    local isSelected = (activeBagLegendFilter == row.spec.key)
+    GameTooltip:SetOwner(row, "ANCHOR_TOP")
+    GameTooltip:SetText(L[row.spec.labelKey] or row.spec.fallback, row.spec.color.r, row.spec.color.g, row.spec.color.b)
+    GameTooltip:AddLine(L[row.spec.tipKey] or row.spec.fallbackTip, 0.92, 0.94, 0.96, true)
+    if isSelected then
+        GameTooltip:AddLine("|cff00ff99" .. (L["BAG_LEGEND_FILTER_ACTIVE"] or "Filter active — click to show all items (Right-Click: reset).") .. "|r", 0, 1, 0.6, true)
+    else
+        GameTooltip:AddLine("|cff88ccee" .. (L["BAG_LEGEND_FILTER_HINT"] or "Click to show only these items and dim others.") .. "|r", 0.53, 0.80, 0.93, true)
+    end
+    GameTooltip:Show()
+end
+
+local function SetBagLegendFilter(filterKey)
+    if filterKey == nil or activeBagLegendFilter == filterKey then
+        activeBagLegendFilter = nil
+    else
+        activeBagLegendFilter = filterKey
+    end
+    if bagLegend and UpdateBagLegendVisuals then
+        UpdateBagLegendVisuals(bagLegend)
+    end
+    if IsAnyBagFrameVisible() and FP.RefreshBagOverlays then
+        FP:RefreshBagOverlays()
+    end
+end
 
 local function StartBagLegendDrag(f)
     if not f then return end
@@ -2963,6 +3065,7 @@ end
 local function StopBagLegendDrag(f)
     if not f then return end
     f.isDragging = false
+    f.lastDragStopAt = (GetTime and GetTime()) or 0
     f:StopMovingOrSizing()
     if NexusKitDB and NexusKitDB.settings then
         local ux, uy = UIParent:GetCenter()
@@ -2970,6 +3073,61 @@ local function StopBagLegendDrag(f)
         if IsSafeNum(ux) and IsSafeNum(uy) and IsSafeNum(fx) and IsSafeNum(fy) then
             NexusKitDB.settings.bagLegendPos = { x = fx - ux, y = fy - uy }
         end
+    end
+end
+
+UpdateBagLegendVisuals = function(f)
+    if not f or not f.rows then return end
+    for _, row in ipairs(f.rows) do
+        local c = row.spec.color
+        local isSelected = (activeBagLegendFilter == row.spec.key)
+        if not activeBagLegendFilter then
+            row:SetAlpha(1.0)
+            if row.selBg then row.selBg:Hide() end
+            if row.selLine then row.selLine:Hide() end
+            row.lbl:SetTextColor(0.95, 0.96, 0.98, 1)
+            row.sw:SetBackdropColor(c.r * 0.25, c.g * 0.25, c.b * 0.25, 0.92)
+            row.sw:SetBackdropBorderColor(c.r, c.g, c.b, 1.0)
+        elseif isSelected then
+            row:SetAlpha(1.0)
+            if row.selBg then
+                row.selBg:SetVertexColor(c.r, c.g, c.b, 0.26)
+                row.selBg:Show()
+            end
+            if row.selLine then
+                row.selLine:SetVertexColor(c.r, c.g, c.b, 1.0)
+                row.selLine:Show()
+            end
+            row.lbl:SetTextColor(1.0, 1.0, 1.0, 1)
+            row.sw:SetBackdropColor(c.r * 0.55, c.g * 0.55, c.b * 0.55, 1.0)
+            row.sw:SetBackdropBorderColor(math.min(1, c.r + 0.2), math.min(1, c.g + 0.2), math.min(1, c.b + 0.2), 1.0)
+        else
+            row:SetAlpha(0.36)
+            if row.selBg then row.selBg:Hide() end
+            if row.selLine then row.selLine:Hide() end
+            row.lbl:SetTextColor(0.75, 0.78, 0.82, 1)
+            row.sw:SetBackdropColor(c.r * 0.18, c.g * 0.18, c.b * 0.18, 0.85)
+            row.sw:SetBackdropBorderColor(c.r * 0.80, c.g * 0.80, c.b * 0.80, 0.85)
+        end
+    end
+end
+
+local function SetRowHighlightPadding(row, padX)
+    if row.selBg then
+        row.selBg:ClearAllPoints()
+        row.selBg:SetPoint("TOPLEFT", row, "TOPLEFT", -padX, 1)
+        row.selBg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", padX, -1)
+    end
+    if row.hoverBg then
+        row.hoverBg:ClearAllPoints()
+        row.hoverBg:SetPoint("TOPLEFT", row, "TOPLEFT", -padX, 1)
+        row.hoverBg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", padX, -1)
+    end
+    if row.selLine then
+        local linePad = (padX > 0) and 1 or 0
+        row.selLine:ClearAllPoints()
+        row.selLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", -linePad, -1)
+        row.selLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", linePad, -1)
     end
 end
 
@@ -3017,15 +3175,18 @@ ApplyBagLegendLayout = function(f, mode, availW)
             if showText then
                 row.lbl:Show()
                 row:SetSize(chipWidths[idx], 15)
+                SetRowHighlightPadding(row, 2)
                 x = x + chipWidths[idx] + spacing
             else
                 row.lbl:Hide()
                 row:SetSize(11, 15)
+                SetRowHighlightPadding(row, 0)
                 x = x + 13
             end
         end
 
         f:SetSize(math.max(66, x - (showText and spacing or 2) + 2), 16)
+        UpdateBagLegendVisuals(f)
         return
     end
 
@@ -3057,12 +3218,14 @@ ApplyBagLegendLayout = function(f, mode, availW)
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", f, "TOPLEFT", xOff, yOff)
         row:SetSize(colW - 2, rowH)
+        SetRowHighlightPadding(row, 1)
         row.lbl:ClearAllPoints()
         row.lbl:SetPoint("LEFT", row.sw, "RIGHT", 4, 0)
         row.lbl:SetPoint("RIGHT", -1, 0)
         row.lbl:SetText(L[row.spec.labelKey] or row.spec.fallback)
         row.lbl:Show()
     end
+    UpdateBagLegendVisuals(f)
 end
 
 local function EnsureBagLegendFrame()
@@ -3080,6 +3243,11 @@ local function EnsureBagLegendFrame()
     f:RegisterForDrag("LeftButton")
     f:SetScript("OnDragStart", StartBagLegendDrag)
     f:SetScript("OnDragStop", StopBagLegendDrag)
+    f:SetScript("OnMouseUp", function(_, btn)
+        if btn == "RightButton" and activeBagLegendFilter then
+            SetBagLegendFilter(nil)
+        end
+    end)
     f:SetBackdrop({
         bgFile   = "Interface\\Buttons\\WHITE8x8",
         edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3109,12 +3277,35 @@ local function EnsureBagLegendFrame()
 
     f.rows = {}
     for idx, spec in ipairs(BAG_LEGEND_ENTRIES) do
-        local row = CreateFrame("Frame", nil, f)
+        local row = CreateFrame("Button", nil, f)
         row:SetSize(92, 14)
         row:EnableMouse(true)
+        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         row:RegisterForDrag("LeftButton")
         row:SetScript("OnDragStart", function() StartBagLegendDrag(f) end)
         row:SetScript("OnDragStop", function() StopBagLegendDrag(f) end)
+
+        local hoverBg = row:CreateTexture(nil, "HIGHLIGHT")
+        hoverBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+        hoverBg:SetVertexColor(1, 1, 1, 0.12)
+        hoverBg:SetPoint("TOPLEFT", row, "TOPLEFT", -2, 1)
+        hoverBg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 2, -1)
+        row.hoverBg = hoverBg
+
+        local selBg = row:CreateTexture(nil, "BACKGROUND")
+        selBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+        selBg:SetPoint("TOPLEFT", row, "TOPLEFT", -2, 1)
+        selBg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 2, -1)
+        selBg:Hide()
+        row.selBg = selBg
+
+        local selLine = row:CreateTexture(nil, "ARTWORK")
+        selLine:SetTexture("Interface\\Buttons\\WHITE8x8")
+        selLine:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", -1, -1)
+        selLine:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 1, -1)
+        selLine:SetHeight(2)
+        selLine:Hide()
+        row.selLine = selLine
 
         local sw = CreateFrame("Frame", nil, row, "BackdropTemplate")
         sw:SetSize(9, 9)
@@ -3148,14 +3339,21 @@ local function EnsureBagLegendFrame()
         row.spec = spec
         row.sw = sw
         row.lbl = lbl
-        row:SetScript("OnEnter", function(self)
-            if not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
-            local L = FP.L or {}
-            GameTooltip:SetOwner(self, "ANCHOR_TOP")
-            GameTooltip:SetText(L[self.spec.labelKey] or self.spec.fallback, self.spec.color.r, self.spec.color.g, self.spec.color.b)
-            GameTooltip:AddLine(L[self.spec.tipKey] or self.spec.fallbackTip, 0.92, 0.94, 0.96, true)
-            GameTooltip:Show()
+        row:SetScript("OnClick", function(self, btn)
+            local now = (GetTime and GetTime()) or 0
+            if f.isDragging or (f.lastDragStopAt and (now - f.lastDragStopAt) < 0.15) then
+                return
+            end
+            if btn == "RightButton" then
+                SetBagLegendFilter(nil)
+            else
+                SetBagLegendFilter(self.spec.key)
+            end
+            if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+                ShowBagLegendChipTooltip(self)
+            end
         end)
+        row:SetScript("OnEnter", ShowBagLegendChipTooltip)
         row:SetScript("OnLeave", function()
             if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
                 GameTooltip:Hide()
@@ -3164,6 +3362,7 @@ local function EnsureBagLegendFrame()
         f.rows[idx] = row
     end
 
+    UpdateBagLegendVisuals(f)
     f:Hide()
     bagLegend = f
     return f
@@ -3347,6 +3546,7 @@ end
 
 function FP:RefreshBagOverlays()
     if not IsAnyBagFrameVisible() then
+        activeBagLegendFilter = nil
         bagOverlayHost:Hide()
         for _, ov in ipairs(bagOvPool) do
             HideSlotOverlay(ov)
@@ -3355,10 +3555,33 @@ function FP:RefreshBagOverlays()
         return
     end
 
+    if not IsBagLegendEnabled() then
+        activeBagLegendFilter = nil
+    end
+
     local bagButtons = GetVisibleBagButtons()
     local used = 0
+    local bagFilter = activeBagLegendFilter
     local recentEnabled = IsRecentLootHighlightEnabled()
     local keepEnabled = IsQuestKeepEnabled()
+    local cachedBagSlots = {}
+
+    local function AllocBagSlotOverlay(itemBtn, win)
+        used = used + 1
+        local ov = bagOvPool[used]
+        if not ov then
+            ov = CreateSlotOverlay(bagOverlayHost, 36, true, false)
+            bagOvPool[used] = ov
+        end
+        ov.targetRef = itemBtn
+        ov.windowRef = win
+        if SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win) then
+            return ov
+        end
+        HideSlotOverlay(ov)
+        used = used - 1
+        return nil
+    end
 
     for _, entry in ipairs(bagButtons) do
         local itemBtn = entry.btn
@@ -3397,38 +3620,47 @@ function FP:RefreshBagOverlays()
 
             local isTracked = FP:IsReagentTracked(itemID, name)
             local keepInfo
-            if keepEnabled and FP.GetQuestKeepInfo then
+            if (keepEnabled or bagFilter == "keep") and FP.GetQuestKeepInfo then
                 keepInfo = FP:GetQuestKeepInfo(itemID, name, bag, slot)
             elseif FP.GetItemQuestInfo then
                 keepInfo = FP:GetItemQuestInfo(itemID, name, { bag = bag, slot = slot, itemLink = link, includeVendorKeep = false })
             end
             local isKeep = (keepInfo ~= nil)
-            local isSkill = IsHighlightEnabled() and (FP:GetSkillUpReagentInfo(itemID, name) ~= nil)
+            local skillInfo = (IsHighlightEnabled() or bagFilter == "recipe") and FP:GetSkillUpReagentInfo(itemID, name) or nil
+            local isSkill = (skillInfo ~= nil)
             local isTrackable = IsBagTrackableReagent(itemID, link, name, isTracked, isKeep, isSkill, quality)
             local isPureQuestItem = (keepInfo and keepInfo.isQuestTagged and not isSkill and not IsKnownRecipeReagent(itemID, name)) and true or false
             local showBtn = IsBagTrackButtonsEnabled() and isTrackable and (isTracked or not isPureQuestItem)
-            local isRecentLoot = recentEnabled
+            local isRecentLoot = (recentEnabled or bagFilter == "recent")
                 and IsSafeNum(bag) and bag >= 0 and IsSafeNum(slot) and slot > 0
                 and FP:IsBagSlotRecentLoot(bag, slot, itemID)
 
-            -- Highlight trackable reagents (tracked/quest/skill/[+]) OR any item recently collected in bags.
-            if (isTrackable and (isTracked or isKeep or isSkill or showBtn)) or isRecentLoot then
-                used = used + 1
-                local ov = bagOvPool[used]
-                if not ov then
-                    ov = CreateSlotOverlay(bagOverlayHost, 36, true, false)
-                    bagOvPool[used] = ov
+            if bagFilter then
+                local ov = AllocBagSlotOverlay(itemBtn, win)
+                if ov then
+                    if DoesBagItemMatchFilter(bagFilter, isRecentLoot, skillInfo, keepInfo, isTracked) then
+                        ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn, isRecentLoot, keepInfo, bagFilter)
+                    else
+                        ApplyDimSlotOverlay(ov, true)
+                    end
                 end
-
-                ov.targetRef = itemBtn
-                ov.windowRef = win
-
-                local okSync = SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win)
-                if okSync then
+            elseif (isTrackable and (isTracked or isKeep or isSkill or showBtn)) or isRecentLoot then
+                -- Highlight trackable reagents (tracked/quest/skill/[+]) OR any item recently collected in bags.
+                local ov = AllocBagSlotOverlay(itemBtn, win)
+                if ov then
                     ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn, isRecentLoot, keepInfo)
-                else
-                    HideSlotOverlay(ov)
-                    used = used - 1
+                end
+            end
+        elseif bagFilter and IsSafeNum(bag) and bag >= 0 and IsSafeNum(slot) and slot > 0 then
+            local maxBagSlots = cachedBagSlots[bag]
+            if maxBagSlots == nil then
+                maxBagSlots = GetContainerNumSlotsCompat(bag)
+                cachedBagSlots[bag] = maxBagSlots
+            end
+            if slot <= maxBagSlots then
+                local ov = AllocBagSlotOverlay(itemBtn, win)
+                if ov then
+                    ApplyDimSlotOverlay(ov, false)
                 end
             end
         end
@@ -4363,6 +4595,7 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
 
     local anyBag = IsAnyBagFrameVisible()
     if not anyBag then
+        activeBagLegendFilter = nil
         if self.lastSig ~= "" then
             self.lastSig = ""
             bagOverlayHost:Hide()
