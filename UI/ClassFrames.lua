@@ -184,13 +184,200 @@ local function ApplyClassTextureToIcon(icon, class)
 end
 
 -------------------------------------------------------------------------------
--- Specialization & Talent Detection (Player & Inspected Party/Target)
+-- Specialization, Role & Talent Detection (Player & Inspected Party/Target)
 -------------------------------------------------------------------------------
+local ROLE_ICON_TEXTURE = "Interface\\LFGFrame\\UI-LFG-ICON-PORTRAITROLES"
+local ROLE_ICON_TCOORDS = {
+    ["TANK"]    = { 0, 19 / 64, 22 / 64, 41 / 64 },
+    ["HEALER"]  = { 20 / 64, 39 / 64, 1 / 64, 20 / 64 },
+    ["DAMAGER"] = { 20 / 64, 39 / 64, 22 / 64, 41 / 64 },
+}
+local ROLE_ATLAS_FALLBACK = {
+    ["TANK"]    = { "UI-LFG-RoleIcon-Tank-Micro", "roleicon-tiny-tank" },
+    ["HEALER"]  = { "UI-LFG-RoleIcon-Healer-Micro", "roleicon-tiny-healer" },
+    ["DAMAGER"] = { "UI-LFG-RoleIcon-DPS-Micro", "roleicon-tiny-dps" },
+}
+local ROLE_TOOLTIP_LABELS = {
+    ["TANK"]    = "|cff4db8ffTank|r",
+    ["HEALER"]  = "|cff40ff80Healer|r",
+    ["DAMAGER"] = "|cffff6655DPS|r",
+}
+local PURE_DPS_CLASSES = {
+    ["MAGE"]    = true,
+    ["ROGUE"]   = true,
+    ["HUNTER"]  = true,
+    ["WARLOCK"] = true,
+}
+
 local cachedPlayerSpecs = {}
+local cachedAuraRoles = {}
+local lastAuraRoleScanByGuid = {}
+local lastInspectAttemptByGuid = {}
 local lastInspectTargetGUID = nil
+local lastInspectTargetUnit = nil
 local lastInspectTime = 0
 local currentTooltipOwner = nil
 local currentTooltipUnit = nil
+
+local function IsValidRole(role)
+    return role == "TANK" or role == "HEALER" or role == "DAMAGER"
+end
+
+local function ApplyRoleIcon(holder, tex, role)
+    if not holder or not tex then return end
+    if not IsValidRole(role) then
+        holder:Hide()
+        return
+    end
+    local l, r, t, b
+    if GetTexCoordsForRoleSmallCircle then
+        local okC, cL, cR, cT, cB = pcall(GetTexCoordsForRoleSmallCircle, role)
+        if okC and type(cL) == "number" and type(cR) == "number" and type(cT) == "number" and type(cB) == "number"
+            and cR > cL and cB > cT and cL >= 0 and cR <= 1 and cT >= 0 and cB <= 1
+        then
+            l, r, t, b = cL, cR, cT, cB
+        end
+    end
+    if not l then
+        local coords = ROLE_ICON_TCOORDS[role]
+        l, r, t, b = coords[1], coords[2], coords[3], coords[4]
+    end
+    tex:SetTexture(ROLE_ICON_TEXTURE)
+    tex:SetTexCoord(l, r, t, b)
+    if (not tex:GetTexture()) and C_Texture and C_Texture.GetAtlasInfo and tex.SetAtlas then
+        for _, atlasName in ipairs(ROLE_ATLAS_FALLBACK[role]) do
+            local okA, info = pcall(C_Texture.GetAtlasInfo, atlasName)
+            if okA and info then
+                tex:SetTexCoord(0, 1, 0, 1)
+                pcall(tex.SetAtlas, tex, atlasName, false)
+                break
+            end
+        end
+    end
+    holder:Show()
+end
+
+local function ResolveRoleFromClassAndTab(classTag, tabIdx)
+    if not IsSafeStr(classTag) then return nil end
+    classTag = string.upper(classTag)
+    if PURE_DPS_CLASSES[classTag] then
+        return "DAMAGER"
+    end
+    if type(tabIdx) ~= "number" or tabIdx <= 0 then return nil end
+    if classTag == "WARRIOR" then
+        return (tabIdx == 3) and "TANK" or "DAMAGER"
+    elseif classTag == "PALADIN" then
+        if tabIdx == 1 then
+            return "HEALER"
+        elseif tabIdx == 2 then
+            return "TANK"
+        end
+        return "DAMAGER"
+    elseif classTag == "PRIEST" then
+        return (tabIdx == 1 or tabIdx == 2) and "HEALER" or "DAMAGER"
+    elseif classTag == "SHAMAN" then
+        return (tabIdx == 3) and "HEALER" or "DAMAGER"
+    elseif classTag == "DRUID" then
+        if tabIdx == 3 then
+            return "HEALER"
+        elseif tabIdx == 1 then
+            return "DAMAGER"
+        end
+        -- Tab 2 (Feral Combat) defaults to DAMAGER unless Bear/Dire Bear form is active
+        return "DAMAGER"
+    elseif classTag == "DEATHKNIGHT" then
+        return (tabIdx == 1) and "TANK" or "DAMAGER"
+    end
+    return nil
+end
+
+local function AreAurasSecretRightNow()
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local okS, sec = pcall(C_Secrets.ShouldAurasBeSecret)
+        if okS then
+            return SafeBoolean(sec, true) == true
+        end
+    end
+    return (InCombatLockdown and InCombatLockdown()) and true or false
+end
+
+local function UnitHasHelpfulAuraSpell(unit, spellID)
+    if not unit or not spellID then return false end
+    if C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID then
+        local ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, unit, spellID)
+        if ok and aura ~= nil and not IsSecretVal(aura) then
+            return true
+        end
+    end
+    return false
+end
+
+local function ScanUnitRoleFromAuras(unit, guid, classTag)
+    if not unit or not IsSafeStr(classTag) then return nil end
+    classTag = string.upper(classTag)
+    if classTag ~= "PALADIN" and classTag ~= "DRUID" and classTag ~= "PRIEST" then
+        return nil
+    end
+
+    local isPlayer = SafeUnitIsUnit(unit, "player")
+    if isPlayer and classTag == "DRUID" and GetShapeshiftFormID then
+        local formID = SafeNumber(SafeCall(GetShapeshiftFormID), 0)
+        if formID == 5 or formID == 8 then
+            return "TANK"
+        elseif formID == 1 or formID == 31 then
+            return "DAMAGER"
+        end
+    end
+
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    if guid and cachedAuraRoles[guid] and (now - (lastAuraRoleScanByGuid[guid] or 0)) < 1.0 then
+        return cachedAuraRoles[guid].role
+    end
+
+    if AreAurasSecretRightNow() then
+        local cached = guid and cachedAuraRoles[guid]
+        if cached and (now - (cached.time or 0)) <= 180 then
+            return cached.role
+        end
+        return nil
+    end
+
+    if guid then
+        lastAuraRoleScanByGuid[guid] = now
+    end
+
+    local detected = nil
+    if classTag == "PALADIN" then
+        if UnitHasHelpfulAuraSpell(unit, 25780) then -- Righteous Fury
+            detected = "TANK"
+        end
+    elseif classTag == "DRUID" then
+        if UnitHasHelpfulAuraSpell(unit, 5487) or UnitHasHelpfulAuraSpell(unit, 9634) then
+            detected = "TANK"
+        elseif UnitHasHelpfulAuraSpell(unit, 33891) then
+            detected = "HEALER"
+        elseif UnitHasHelpfulAuraSpell(unit, 768) or UnitHasHelpfulAuraSpell(unit, 24858) then
+            detected = "DAMAGER"
+        end
+    elseif classTag == "PRIEST" then
+        if UnitHasHelpfulAuraSpell(unit, 15473) then -- Shadowform
+            detected = "DAMAGER"
+        end
+    end
+
+    if detected and guid then
+        cachedAuraRoles[guid] = { role = detected, time = now }
+        return detected
+    elseif classTag == "DRUID" and guid and cachedAuraRoles[guid] and cachedAuraRoles[guid].role == "TANK"
+        and (now - (cachedAuraRoles[guid].time or 0)) <= 120
+    then
+        -- Keep tank role between pulls if druid shifts to caster form briefly without entering Cat/Moonkin
+        return "TANK"
+    elseif guid then
+        cachedAuraRoles[guid] = nil
+    end
+    return nil
+end
 
 local function ReadTalentTabCompat(tab, isInspect)
     if FP.ReadTalentTabCompat then
@@ -254,27 +441,37 @@ local function GetUnitSpecInfo(unit)
     return nil, nil
 end
 
-local function RequestInspectUnit(unit)
+local refreshPartyAfterInspect = nil
+
+local function RequestInspectUnit(unit, minInterval, isBackground)
     if not SafeUnitExists(unit) or not SafeUnitIsPlayer(unit) then return end
     if SafeUnitIsUnit(unit, "player") then return end
     if not CanInspect or not SafeBoolean(SafeCall(CanInspect, unit, false), false) then return end
     if InCombatLockdown and InCombatLockdown() then return end
 
     local now = (GetTime and SafeCall(GetTime)) or 0
-    if (now - lastInspectTime) < 1.0 then return end
+    local throttle = minInterval or 1.0
+    if (now - lastInspectTime) < throttle then return end
 
     local guid = SafeUnitGUID(unit)
     if not guid then return end
     if cachedPlayerSpecs[guid] and ((now - (cachedPlayerSpecs[guid].time or 0)) < 300) then
         return
     end
+    if isBackground and lastInspectAttemptByGuid[guid] and ((now - lastInspectAttemptByGuid[guid]) < 15) then
+        return
+    end
 
     if InspectFrame and InspectFrame:IsShown() then return end
 
     lastInspectTargetGUID = guid
+    lastInspectTargetUnit = unit
     lastInspectTime = now
+    lastInspectAttemptByGuid[guid] = now
     pcall(NotifyInspect, unit)
 end
+
+local ResolveUnitPartyRole
 
 local function ShowPortraitTooltip(owner, unit)
     if not owner or not unit or not UnitExists(unit) then return end
@@ -286,6 +483,8 @@ local function ShowPortraitTooltip(owner, unit)
         local level = UnitLevel(unit)
         local race = UnitRace and select(1, UnitRace(unit))
         local specName, pts = GetUnitSpecInfo(unit)
+        local role = isPlayer and ResolveUnitPartyRole and ResolveUnitPartyRole(unit, class, false) or nil
+        local roleLabel = role and ROLE_TOOLTIP_LABELS[role]
 
         GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
         GameTooltip:ClearLines()
@@ -309,9 +508,17 @@ local function ShowPortraitTooltip(owner, unit)
         if isPlayer then
             if specName then
                 local specDisplay = (pts and pts ~= "") and string.format("%s (%s)", specName, pts) or specName
-                GameTooltip:AddLine(string.format("|cff%s%s|r — |cffffffff%s|r", hex, className or "Classe", specDisplay), 1, 1, 1)
+                if roleLabel then
+                    GameTooltip:AddLine(string.format("|cff%s%s|r — |cffffffff%s|r [%s]", hex, className or "Classe", specDisplay, roleLabel), 1, 1, 1)
+                else
+                    GameTooltip:AddLine(string.format("|cff%s%s|r — |cffffffff%s|r", hex, className or "Classe", specDisplay), 1, 1, 1)
+                end
             else
-                GameTooltip:AddLine(string.format("|cff%s%s|r", hex, className or "Classe"), 1, 1, 1)
+                if roleLabel then
+                    GameTooltip:AddLine(string.format("|cff%s%s|r [%s]", hex, className or "Classe", roleLabel), 1, 1, 1)
+                else
+                    GameTooltip:AddLine(string.format("|cff%s%s|r", hex, className or "Classe"), 1, 1, 1)
+                end
                 if not UnitIsUnit(unit, "player") then
                     RequestInspectUnit(unit)
                 end
@@ -337,28 +544,36 @@ local function ShowPortraitTooltip(owner, unit)
     end)
 end
 
+local function ResolveInspectTargetUnit(guid)
+    if lastInspectTargetUnit and SafeUnitExists(lastInspectTargetUnit) then
+        if SafeUnitGUID(lastInspectTargetUnit) == guid then
+            return lastInspectTargetUnit
+        end
+    end
+    for _, u in ipairs({ "target", "focus", "mouseover", "party1", "party2", "party3", "party4", "player" }) do
+        if SafeUnitExists(u) and SafeUnitGUID(u) == guid then
+            return u
+        end
+    end
+    return currentTooltipUnit or "target"
+end
+
 local function HandleInspectReady(guid)
     local actualGuid = IsSafeStr(guid) and guid or lastInspectTargetGUID
     if not IsSafeStr(actualGuid) then return end
     if lastInspectTargetGUID and actualGuid ~= lastInspectTargetGUID then return end
+    local inspectUnit = ResolveInspectTargetUnit(actualGuid)
     lastInspectTargetGUID = nil
+    lastInspectTargetUnit = nil
 
     local topName = nil
+    local topRole = nil
+    local modernRole = nil
+    local bestTab = nil
     local pts = nil
 
-    -- 1. Modern WoW Inspect Specialization (Retail, TWW 11.0+)
-    if GetInspectSpecialization and GetSpecializationInfoByID then
-        local specID = SafeCall(GetInspectSpecialization, currentTooltipUnit or "target")
-        if type(specID) == "number" and specID > 0 then
-            local _, name = SafeCall(GetSpecializationInfoByID, specID)
-            if IsSafeStr(name) then
-                topName = name
-            end
-        end
-    end
-
-    -- 2. Classic Talent Tabs Inspect (Classic Era, TBC, WotLK)
-    if not topName and type(GetTalentTabInfo) == "function" then
+    -- 1. Classic Talent Tabs Inspect FIRST (accurate on hybrid 1.60.1 builds)
+    if type(GetTalentTabInfo) == "function" then
         local numTabs = SafeNumber((type(GetNumTalentTabs) == "function") and SafeCall(GetNumTalentTabs, true) or 3, 3)
         if numTabs < 1 or numTabs > 4 then numTabs = 3 end
         local maxPoints = -1
@@ -370,6 +585,7 @@ local function HandleInspectReady(guid)
             if points > maxPoints then
                 maxPoints = points
                 topName = name
+                bestTab = tab
             end
         end
         if #p > 0 then
@@ -377,16 +593,40 @@ local function HandleInspectReady(guid)
         end
         if maxPoints <= 0 then
             topName = nil
+            bestTab = nil
         end
+    end
+
+    -- 2. Modern WoW Inspect Specialization fallback (Retail, TWW 11.0+)
+    if GetInspectSpecialization and GetSpecializationInfoByID and SafeUnitExists(inspectUnit) then
+        local specID = SafeCall(GetInspectSpecialization, inspectUnit)
+        if type(specID) == "number" and specID > 0 then
+            local _, name, _, _, sRole = SafeCall(GetSpecializationInfoByID, specID)
+            if (not topName) and IsSafeStr(name) then
+                topName = name
+            end
+            if IsSafeStr(sRole) and IsValidRole(sRole) then
+                modernRole = sRole
+            end
+        end
+    end
+
+    if bestTab and SafeUnitExists(inspectUnit) then
+        local _, inspectClass = GetUnitClassColor(inspectUnit)
+        topRole = ResolveRoleFromClassAndTab(inspectClass, bestTab)
+    end
+    if not topRole and modernRole then
+        topRole = modernRole
     end
 
     cachedPlayerSpecs[actualGuid] = {
         specName = topName,
         pts      = pts,
+        role     = topRole,
         time     = (GetTime and SafeCall(GetTime)) or 0,
     }
 
-    if ClearInspectPlayer then
+    if ClearInspectPlayer and not (InspectFrame and InspectFrame:IsShown()) then
         pcall(ClearInspectPlayer)
     end
 
@@ -395,6 +635,61 @@ local function HandleInspectReady(guid)
             ShowPortraitTooltip(currentTooltipOwner, currentTooltipUnit)
         end
     end
+    if refreshPartyAfterInspect then
+        refreshPartyAfterInspect()
+    end
+end
+
+ResolveUnitPartyRole = function(unit, classTag, allowInspect)
+    if not unit or not SafeUnitExists(unit) then return nil end
+
+    -- 1. Authoritative Blizzard group role (LFD / Leader assignment)
+    if UnitGroupRolesAssigned then
+        local okR, grpRole = pcall(UnitGroupRolesAssigned, unit)
+        if okR and IsSafeStr(grpRole) and IsValidRole(grpRole) then
+            return grpRole
+        end
+    end
+
+    local resolvedClass = classTag
+    if not IsSafeStr(resolvedClass) then
+        local _, cls = GetUnitClassColor(unit)
+        resolvedClass = cls
+    end
+    local guid = SafeUnitGUID(unit)
+
+    -- 2. Live form / stance / buff clues (Righteous Fury, Bear Form, Tree of Life, Shadowform)
+    local auraRole = ScanUnitRoleFromAuras(unit, guid, resolvedClass)
+    if IsValidRole(auraRole) then
+        return auraRole
+    end
+
+    -- 3. Player self specialization / classic talent tree
+    if SafeUnitIsUnit(unit, "player") then
+        if FP and FP.GetPlayerSpecInfo then
+            local info = FP:GetPlayerSpecInfo()
+            if info and IsValidRole(info.role) then
+                return info.role
+            end
+        end
+        return "DAMAGER"
+    end
+
+    -- 4. Pure DPS classes never require inspection
+    if IsSafeStr(resolvedClass) and PURE_DPS_CLASSES[string.upper(resolvedClass)] then
+        return "DAMAGER"
+    end
+
+    -- 5. Cached inspected specialization / talent tree role
+    if guid and cachedPlayerSpecs[guid] and IsValidRole(cachedPlayerSpecs[guid].role) then
+        return cachedPlayerSpecs[guid].role
+    end
+
+    -- 6. Gentle out-of-combat background inspect for unresolved hybrid party members
+    if allowInspect and SafeUnitIsPlayer(unit) then
+        RequestInspectUnit(unit, 2.5, true)
+    end
+    return nil
 end
 
 -------------------------------------------------------------------------------
@@ -2447,10 +2742,31 @@ end
 -------------------------------------------------------------------------------
 -- 1. Party Frames (PartyMemberFrame1..4)
 -------------------------------------------------------------------------------
+local function UpdateBlizzRoleBadge(frame, unit, class, size, anchorPoint, xOfs, yOfs, levelOffset)
+    local role = ResolveUnitPartyRole(unit, class, true)
+    if IsValidRole(role) then
+        local rb = frame.nkRoleBadge
+        if not rb then
+            rb = CreateFrame("Frame", nil, frame)
+            rb:SetSize(size, size)
+            rb:SetPoint(anchorPoint, frame, anchorPoint, xOfs, yOfs)
+            rb:SetFrameLevel((frame:GetFrameLevel() or 1) + levelOffset)
+            local icon = rb:CreateTexture(nil, "OVERLAY")
+            icon:SetAllPoints(rb)
+            rb.icon = icon
+            frame.nkRoleBadge = rb
+        end
+        ApplyRoleIcon(rb, rb.icon, role)
+    elseif frame.nkRoleBadge then
+        frame.nkRoleBadge:Hide()
+    end
+end
+
 local function UpdatePartyMember(frame)
     if not frame or IsForbiddenObj(frame) then return end
     if not IsClassFeaturesEnabled() then
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
     end
@@ -2475,6 +2791,7 @@ local function UpdatePartyMember(frame)
         frame.nkLastClassColor = nil
         frame.nkLastClass = nil
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
     end
@@ -2563,7 +2880,16 @@ local function UpdatePartyMember(frame)
         end
     end
 
-    -- 4. Update Party Auras (Permanently visible: Buffs & Debuffs to the right of frame)
+    -- 4. Party Role Icon (only if Blizzard's native role icon isn't already displayed)
+    local nativeRole = frame.roleIcon or (frameName and _G[frameName .. "RoleIcon"])
+    local nativeRoleShown = nativeRole and nativeRole.IsShown and SafeBoolean(SafeCall(nativeRole.IsShown, nativeRole), false) or false
+    if nativeRoleShown then
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
+    else
+        UpdateBlizzRoleBadge(frame, unit, class, 14, "TOPLEFT", 36, -3, 5)
+    end
+
+    -- 5. Update Party Auras (Permanently visible: Buffs & Debuffs to the right of frame)
     pcall(UpdatePartyAuras, frame)
 end
 
@@ -2702,12 +3028,14 @@ local function UpdateCompactPartyFrame(frame, includeAuras)
     local unit = frame.unit or frame.displayedUnit
     if not unit or not UnitExists(unit) or not UnitIsPlayer(unit) then
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
     end
 
     if not IsClassFeaturesEnabled() then
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
         return
     end
@@ -2773,9 +3101,13 @@ local function UpdateCompactPartyFrame(frame, includeAuras)
         ApplyClassTextureToIcon(badge.icon, class)
         badge:Show()
 
-        -- 4. Compact frames have native Blizzard auras; custom aura injection is omitted on compact frames to prevent taint
+        -- 4. Role Badge (top-right corner, clear of top-left class badge covering native role icon)
+        UpdateBlizzRoleBadge(frame, unit, class, 13, "TOPRIGHT", -2, -2, 25)
+
+        -- 5. Compact frames have native Blizzard auras; custom aura injection is omitted on compact frames to prevent taint
     else
         if frame.nkClassBadge then frame.nkClassBadge:Hide() end
+        if frame.nkRoleBadge then frame.nkRoleBadge:Hide() end
         if frame.nkPermanentAuras then frame.nkPermanentAuras:Hide() end
     end
 end
@@ -3065,6 +3397,18 @@ for i = 1, 5 do
     hpText:SetShadowOffset(1, -1)
     hpText:SetJustifyH("RIGHT")
     btn.hpText = hpText
+
+    -- Role Icon (Tank / Healer / DPS in bottom-right of health bar, clear of debuffs, level & buffs)
+    local roleOverlay = CreateFrame("Frame", nil, hpBar)
+    roleOverlay:SetSize(14, 14)
+    roleOverlay:SetPoint("BOTTOMRIGHT", hpBar, "BOTTOMRIGHT", -3, 2)
+    roleOverlay:SetFrameLevel(hpBar:GetFrameLevel() + 2)
+    roleOverlay:Hide()
+
+    local roleIcon = roleOverlay:CreateTexture(nil, "OVERLAY")
+    roleIcon:SetAllPoints(roleOverlay)
+    btn.roleOverlay = roleOverlay
+    btn.roleIcon = roleIcon
 
     -- Player Buff Icons (3 slots placed cleanly OUTSIDE to the right of the health bar)
     btn.buffSlots = {}
@@ -3382,6 +3726,11 @@ local function UpdateGridMember(btn)
             btn.levelText:SetText("")
             btn.levelText:Hide()
         end
+    end
+
+    if btn.roleOverlay and btn.roleIcon then
+        local unitRole = ResolveUnitPartyRole(unit, class, true)
+        ApplyRoleIcon(btn.roleOverlay, btn.roleIcon, unitRole)
     end
 
     local rawHp, rawMaxHp, isSafeHp = ReadUnitBarValues(unit, UnitHealth, UnitHealthMax)
@@ -3751,6 +4100,8 @@ local function UpdateAllPartyMembers()
         end
     end
 end
+
+refreshPartyAfterInspect = UpdateAllPartyMembers
 
 -------------------------------------------------------------------------------
 -- 2. Target Frame (Target PG: healthbar verde Blizzard, badge classe + tooltip)
@@ -4135,6 +4486,8 @@ SafeRegisterEvent(evFrame, "PLAYER_ENTERING_WORLD")
 SafeRegisterEvent(evFrame, "GROUP_ROSTER_UPDATE")
 SafeRegisterEvent(evFrame, "PARTY_MEMBERS_CHANGED")
 SafeRegisterEvent(evFrame, "PARTY_LEADER_CHANGED")
+SafeRegisterEvent(evFrame, "PLAYER_ROLES_ASSIGNED")
+SafeRegisterEvent(evFrame, "ROLE_CHANGED_INFORM")
 SafeRegisterEvent(evFrame, "PARTY_MEMBER_ENABLE")
 SafeRegisterEvent(evFrame, "PARTY_MEMBER_DISABLE")
 SafeRegisterEvent(evFrame, "RAID_ROSTER_UPDATE")
@@ -4188,12 +4541,16 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
         elseif event == "SPELLS_CHANGED" then
             RefreshAllGridDispelBindings()
         elseif event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED"
-            or event == "PARTY_LEADER_CHANGED" or event == "PARTY_MEMBER_ENABLE" or event == "PARTY_MEMBER_DISABLE"
+            or event == "PARTY_LEADER_CHANGED" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM"
+            or event == "PARTY_MEMBER_ENABLE" or event == "PARTY_MEMBER_DISABLE"
             or event == "RAID_ROSTER_UPDATE" or event == "UNIT_CONNECTION" or event == "ZONE_CHANGED_NEW_AREA" then
             if event == "PLAYER_ENTERING_WORLD" then
                 lastGuidByUnit = {}
                 lastNameByUnit = {}
                 lastGuidByName = {}
+                cachedAuraRoles = {}
+                lastAuraRoleScanByGuid = {}
+                lastInspectAttemptByGuid = {}
                 combatBuffCacheByKey = {}
                 combatCastBuffsByKey = {}
                 combatDebuffCacheByKey = {}
@@ -4203,6 +4560,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
                     ClearUnitSlotMetadata(u)
                 end
             elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
+                lastInspectAttemptByGuid = {}
                 SyncGuidCacheOnRosterUpdate()
             end
             UpdateAllPartyMembers()
@@ -4282,6 +4640,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
             end
         elseif event == "PLAYER_TALENT_UPDATE" or event == "CHARACTER_POINTS_CHANGED" then
             RefreshAllGridDispelBindings()
+            UpdateAllPartyMembers()
             if currentTooltipOwner and currentTooltipUnit and UnitIsUnit(currentTooltipUnit, "player") then
                 ShowPortraitTooltip(currentTooltipOwner, currentTooltipUnit)
             end
