@@ -1176,6 +1176,64 @@ local function HasPanelChrome(win)
     return false
 end
 
+local zTrack = {
+    seq = setmetatable({}, { __mode = "k" }),
+    vis = setmetatable({}, { __mode = "k" }),
+    counter = 0,
+}
+
+local function TouchWindowZOrder(win)
+    if not win or IsForbiddenObj(win) or OVERLAY_HOST_SKIP_SET[win] then return end
+    if IsRegionVisible(win) then
+        zTrack.counter = zTrack.counter + 1
+        zTrack.seq[win] = zTrack.counter
+        zTrack.vis[win] = true
+    end
+end
+
+local function UpdateTrackedWindowVisibility(win)
+    if not win or IsForbiddenObj(win) then return 0 end
+    local vis = IsRegionVisible(win)
+    if vis then
+        if not zTrack.vis[win] then
+            zTrack.counter = zTrack.counter + 1
+            zTrack.seq[win] = zTrack.counter
+            zTrack.vis[win] = true
+        end
+        return zTrack.seq[win] or 0
+    end
+    zTrack.vis[win] = nil
+    return 0
+end
+
+local function SyncAllPanelZOrders(priorityBagWin)
+    for pName in pairs(KNOWN_OCCLUDING_PANELS) do
+        if not HUD_NON_OCCLUDING_SET[pName] then
+            UpdateTrackedWindowVisibility(_G[pName])
+        end
+    end
+    if type(UIPanelWindows) == "table" then
+        for pName in pairs(UIPanelWindows) do
+            if type(pName) == "string" and not IsHudSkipName(pName) then
+                UpdateTrackedWindowVisibility(_G[pName])
+            end
+        end
+    end
+    if ContainerFrameCombinedBags and ContainerFrameCombinedBags ~= priorityBagWin then
+        UpdateTrackedWindowVisibility(ContainerFrameCombinedBags)
+    end
+    local numC = NUM_CONTAINER_FRAMES or 13
+    for i = 1, numC do
+        local cf = _G["ContainerFrame" .. i]
+        if cf and cf ~= priorityBagWin then
+            UpdateTrackedWindowVisibility(cf)
+        end
+    end
+    if priorityBagWin then
+        UpdateTrackedWindowVisibility(priorityBagWin)
+    end
+end
+
 local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache, collectDiag)
     local cacheKey = (not collectDiag) and (parentWindow or targetStrata or "__root__") or nil
     if cacheKey and blockingCache and blockingCache[cacheKey] then
@@ -1190,6 +1248,9 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
     local diagList = collectDiag and {} or nil
 
     local okCollect = pcall(function()
+        SyncAllPanelZOrders(parentWindow)
+        local parentSeq = UpdateTrackedWindowVisibility(parentWindow)
+
         local pStrata = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameStrata and parentWindow:GetFrameStrata())
             or targetStrata or "MEDIUM"
         local pRank = STRATA_RANK[pStrata] or 3
@@ -1259,15 +1320,21 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
             local wLvl = (win.GetFrameLevel and win:GetFrameLevel()) or 0
             local safeWLvl = IsSafeNum(wLvl) and wLvl or 0
             local label = IsSafeStr(rawName) and rawName or "UnnamedPanel"
+            local winSeq = UpdateTrackedWindowVisibility(win)
 
             if diagList then
-                diagList[#diagList + 1] = string.format("%s(r%d/L%d/%dx%d)",
-                    label, wRank, safeWLvl, math.floor(wr - wl), math.floor(wt - wb))
+                diagList[#diagList + 1] = string.format("%s(r%d/L%d/z%d/%dx%d)",
+                    label, wRank, safeWLvl, winSeq, math.floor(wr - wl), math.floor(wt - wb))
             end
 
-            -- Panel windows (e.g. PlayerSpellsFrame) and CombinedBags often both start at MEDIUM/L1
-            -- while internal panel artwork/buttons draw above bags; only require strict '>' for sibling bags.
-            local levelBeatsBag = isSiblingBag and (safeWLvl > pLvl) or (safeWLvl >= pLvl)
+            -- Panel windows (e.g. PlayerSpellsFrame) and CombinedBags often share MEDIUM/L1;
+            -- break equal-level ties by most-recently opened/focused window Z-order.
+            local levelBeatsBag
+            if isSiblingBag then
+                levelBeatsBag = (safeWLvl > pLvl)
+            else
+                levelBeatsBag = (safeWLvl > pLvl) or (safeWLvl == pLvl and winSeq > parentSeq)
+            end
             if not (wRank > pRank or (wRank == pRank and levelBeatsBag)) then
                 return
             end
@@ -5215,6 +5282,14 @@ EnsureHooks = function()
     if not hookFlags.containerClicks then
         HookContainerItemClicks()
     end
+    if not hookFlags.showUIPanel and type(ShowUIPanel) == "function" then
+        hookFlags.showUIPanel = true
+        hooksecurefunc("ShowUIPanel", function(panel)
+            if panel and not IsForbiddenObj(panel) then
+                TouchWindowZOrder(panel)
+            end
+        end)
+    end
 end
 
 local function GetOpenBagsSignature()
@@ -5247,6 +5322,8 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
     self.accum = self.accum + elapsed
     if self.accum < 0.10 then return end
     self.accum = 0
+
+    SyncAllPanelZOrders()
 
     local anyBag = IsAnyBagFrameVisible()
     if not anyBag then
@@ -5404,6 +5481,7 @@ SafeRegisterReagentEvent("DISPLAY_SIZE_CHANGED")
 SafeRegisterReagentEvent("CINEMATIC_STOP")
 SafeRegisterReagentEvent("UNIT_EXITED_VEHICLE")
 SafeRegisterReagentEvent("PLAYER_REGEN_ENABLED")
+SafeRegisterReagentEvent("GLOBAL_MOUSE_DOWN")
 SafeRegisterReagentEvent("MERCHANT_SHOW")
 SafeRegisterReagentEvent("QUEST_LOG_UPDATE")
 SafeRegisterReagentEvent("GET_ITEM_INFO_RECEIVED")
@@ -5416,8 +5494,35 @@ SafeRegisterReagentEvent("CRAFT_UPDATE")
 SafeRegisterReagentEvent("CRAFT_CLOSE")
 SafeRegisterReagentEvent("NEW_RECIPE_LEARNED")
 
+local function HandleGlobalMouseDownFocus()
+    local foci = (GetMouseFoci and GetMouseFoci()) or (GetMouseFocus and { GetMouseFocus() }) or nil
+    if type(foci) ~= "table" or not foci[1] then return end
+    local p = foci[1]
+    local guard = 0
+    while p and p ~= UIParent and not IsForbiddenObj(p) and guard < 14 do
+        if not OVERLAY_HOST_SKIP_SET[p] then
+            local pName = p.GetName and p:GetName()
+            if IsSafeStr(pName) and (pName == "ContainerFrameCombinedBags" or pName:match("^ContainerFrame%d+$")) then
+                TouchWindowZOrder(p)
+                return
+            end
+            local isPanel = (IsSafeStr(pName) and ((KNOWN_OCCLUDING_PANELS[pName] == true) or (UIPanelWindows and UIPanelWindows[pName] ~= nil)))
+                or ((p.GetParent and p:GetParent() == UIParent) and not IsHudSkipName(pName) and HasPanelChrome(p))
+            if isPanel then
+                TouchWindowZOrder(p)
+                return
+            end
+        end
+        p = p.GetParent and p:GetParent() or nil
+        guard = guard + 1
+    end
+end
+
 evFrame:SetScript("OnEvent", function(_, event, arg1)
-    if event == "ADDON_LOADED" then
+    if event == "GLOBAL_MOUSE_DOWN" then
+        HandleGlobalMouseDownFocus()
+        return
+    elseif event == "ADDON_LOADED" then
         if arg1 == "Blizzard_Professions" or arg1 == "Blizzard_TradeSkillUI" or arg1 == "Blizzard_CraftUI" then
             EnsureProfHooks()
             if FP.RefreshAllLearnedRecipeReagents then FP:RefreshAllLearnedRecipeReagents() end
@@ -5628,7 +5733,8 @@ function FP:PrintReagentDiagnostics()
         if dbgWin and not IsForbiddenObj(dbgWin) then
             local dbgStrata = (dbgWin.GetFrameStrata and dbgWin:GetFrameStrata()) or "MEDIUM"
             local dbgLvl = (dbgWin.GetFrameLevel and dbgWin:GetFrameLevel()) or 1
-            p(string.format("  bagWin=%s strata=%s lvl=%s", tostring(dbgWin:GetName()), tostring(dbgStrata), tostring(dbgLvl)))
+            local dbgZ = UpdateTrackedWindowVisibility(dbgWin)
+            p(string.format("  bagWin=%s strata=%s lvl=%s z=%d", tostring(dbgWin:GetName()), tostring(dbgStrata), tostring(dbgLvl), dbgZ))
             local blk, diag = CollectBlockingWindowRects(dbgWin, dbgStrata, {}, true)
             if #blk > 0 then
                 local names = {}
