@@ -964,6 +964,197 @@ function FP:GetHiddenQuestData(questID, questTitle, questText)
 end
 
 -------------------------------------------------------------------------------
+-- Craft / Vendor / Auction House Quest Procurement Classifier & Tooltip Helper
+-------------------------------------------------------------------------------
+local CRAFT_PROCUREMENT_QUESTS = {
+    [16]   = { kind = "VENDOR",   noteEn = "Buy Refreshing Spring Water from any innkeeper or drink vendor.",                                                     noteIt = "Compra Refreshing Spring Water da un locandiere o mercante di bevande." },
+    [90]   = { kind = "MIXED",    noteEn = "Lean Wolf Flank drops from wolves; Stormwind Seasoning Herbs is bought from Felicia Gump (Trade Supplies, Stormwind).", noteIt = "Lean Wolf Flank si droppa dai lupi; Stormwind Seasoning Herbs si compra da Felicia Gump (Forniture, Stormwind)." },
+    [116]  = { kind = "MIXED",    noteEn = "Quest drinks come from NPC vendors in Lakeshire, Stormwind, Menethil Harbor, and Kharanos.",                         noteIt = "Le bevande si comprano dai mercanti NPC a Lakeshire, Stormwind, Menethil Harbor e Kharanos." },
+    [174]  = { kind = "CRAFT_AH", noteEn = "Map mobs drop ore/materials only; Bronze Tube is crafted by Engineering or bought on the Auction House (AH) / Engineering vendor.", noteIt = "I nemici droppano solo materiali grezzi; Bronze Tube si crafta con Ingegneria o si compra all'Asta (AH) / mercante di ingegneria." },
+    [181]  = { kind = "CRAFT_AH", noteEn = "Look To The Stars: Bronze Tube is crafted by Engineering or bought on the Auction House (AH).",                        noteIt = "Look To The Stars: Bronze Tube si crafta con Ingegneria o si compra all'Asta (AH)." },
+    [384]  = { kind = "MIXED",    noteEn = "Crag Boar Ribs drop from boars; Rhapsody Malt is bought from innkeepers/vendors in Kharanos or Ironforge.",         noteIt = "Crag Boar Rib si droppa dai cinghiali; Rhapsody Malt si compra dai locandieri/mercanti a Kharanos o Ironforge." },
+    [555]  = { kind = "MIXED",    noteEn = "Turtle Meat drops from Snapjaw turtles along the river; Soothing Spices is sold by Trade Goods vendors in Southshore.", noteIt = "Turtle Meat si droppa dalle tartarughe lungo il fiume; Soothing Spices si compra dal mercante a Southshore." },
+    [565]  = { kind = "MIXED",    noteEn = "Map mobs only drop raw Wool Cloth/leather to craft these; Fine Thread is sold by Southshore Trade Goods vendors (49.3, 55.6); Bolt of Woolen Cloth (Tailoring) & Hillman's Cloak (Leatherworking) can be crafted or bought on the AH.", noteIt = "I nemici sulla mappa droppano solo materiali grezzi per craftarli; Fine Thread si compra dal mercante a Southshore (49.3, 55.6); Bolt of Woolen Cloth (Sarto) e Hillman's Cloak (Pellettiere) vanno craftati o comprati all'Asta (AH)." },
+    [713]  = { kind = "CRAFT_AH", noteEn = "Map mobs drop herbs/reagents only; Frost Oil is crafted by Alchemy or bought on the Auction House (AH).",              noteIt = "I nemici droppano solo erbe/reagenti; Frost Oil si crafta con Alchimia o si compra all'Asta (AH)." },
+    [714]  = { kind = "CRAFT_AH", noteEn = "Map mobs drop metal/materials only; Gyrochronatom is crafted by Engineering or bought on the Auction House (AH).",     noteIt = "I nemici droppano solo materiali grezzi; Gyrochronatom si crafta con Ingegneria o si compra all'Asta (AH)." },
+    [715]  = { kind = "CRAFT_AH", noteEn = "Healing Potion & Lesser Invisibility Potion are crafted by Alchemy or bought on the Auction House (AH).",              noteIt = "Healing Potion e Lesser Invisibility Potion si craftano con Alchimia o si comprano all'Asta (AH)." },
+    [716]  = { kind = "CRAFT_AH", noteEn = "Patterned Bronze Bracers are crafted by Blacksmithing or bought on the Auction House (AH).",                         noteIt = "Patterned Bronze Bracers si craftano con Forgiatura o si comprano all'Asta (AH)." },
+    [1578] = { kind = "CRAFT_AH", noteEn = "Supplying the Front: weapons/armor items are crafted by Blacksmithing or bought on the Auction House (AH).",          noteIt = "Supplying the Front: gli oggetti richiesti si craftano con Forgiatura o si comprano all'Asta (AH)." },
+    [3842] = { kind = "CRAFT_AH", noteEn = "Elixir of Fortitude is crafted by Alchemy or bought on the Auction House (AH).",                                     noteIt = "Elixir of Fortitude si crafta con Alchimia o si compra all'Asta (AH)." },
+    [6571] = { kind = "CRAFT_AH", noteEn = "Deadly Blunderbuss is crafted by Engineering or bought on the Auction House (AH).",                                  noteIt = "Deadly Blunderbuss si crafta con Ingegneria o si compra all'Asta (AH)." },
+    [7321] = { kind = "MIXED",    noteEn = "Turtle Meat drops from Snapjaw turtles; Soothing Spices is sold by Trade Goods vendors in Tarren Mill.",              noteIt = "Turtle Meat si droppa dalle tartarughe; Soothing Spices si compra dal mercante a Tarren Mill." },
+}
+
+local PROCUREMENT_ITEM_RULES = {
+    -- Vendor-sold trade goods / drinks / spices
+    { kind = "VENDOR", pats = {
+        "fine thread", "coarse thread", "silken thread", "heavy silken thread", "rune thread",
+        "filo pregiato", "filo grezzo", "filo di seta", "grobgesponnener faden", "feiner faden", "hilo fino", "fil fin",
+        "soothing spices", "mild spices", "hot spices", "spezie", "gewürz", "épices", "especias",
+        "rhapsody malt", "malto", "refreshing spring water", "acqua di sorgente", "quellwasser", "eau de source",
+        "thunderbrew lager", "dwarven stout", "sweet rum", "cask of merlot", "bottle of moonshine",
+        "stormwind seasoning", "crystal vial", "leaded vial", "weak flux", "strong flux", "elemental flux",
+    } },
+    -- Profession-crafted or Auction House gear/components
+    { kind = "CRAFT", pats = {
+        "bolt of ", "rotolo di ", "stoffballen", "rouleau de ", "madeja de ",
+        "hillman's", "mantello del montanaro", "barbaric harness", "wild leather", "nightscape", "cured heavy hide", "cured thick hide", "rugged hide", "enchanted leather",
+        "bronze tube", "copper tube", "thorium tube", "mithril tube", "tubo di ",
+        "deadly blunderbuss", "gyrochronatom", "copper modulator", "whirring bronze", "bronze framework", "mithril casing", "dynamite", "seaforium",
+        "patterned bronze", "green iron", "heavy mithril", "truesilver", "armor kit", "rinforzo",
+        "frost oil", "olio del gelo", "elixir of ", "elisir ", "invisibility potion", "healing potion", "pozione di cura",
+        "bronze bar", "iron bar", "steel bar", "mithril bar", "thorium bar", "lingotto di ",
+    } },
+}
+
+local function CleanObjectiveTextForMatch(line)
+    if not IsSafeStr(line) then return "" end
+    local s = line:lower()
+    s = s:gsub("%s*%([^%)]*[Cc]omplet[^%)]*%)%s*$", "")
+    s = s:gsub("%s*%([Dd]one%)%s*$", "")
+    s = s:gsub("^%d+%s*/%s*%d+%s*[:%-]?%s*", "")
+    s = s:gsub("%s*:%s*%d+%s*/%s*%d+.*$", "")
+    s = s:gsub("%s*%d+%s*/%s*%d+.*$", "")
+    return (s:match("^%s*(.-)%s*$") or s)
+end
+
+local function ClassifyProcurementObjective(line)
+    local clean = CleanObjectiveTextForMatch(line)
+    if clean == "" then return nil end
+    for _, rule in ipairs(PROCUREMENT_ITEM_RULES) do
+        for _, p in ipairs(rule.pats) do
+            if clean:find(p, 1, true) then
+                return rule.kind
+            end
+        end
+    end
+    return nil
+end
+
+local function FetchUnfinishedObjectiveLines(questID)
+    local lines = {}
+    if not IsSafeNum(questID) or questID <= 0 then return lines end
+    if C_QuestLog and C_QuestLog.GetQuestObjectives then
+        local ok, objs = pcall(C_QuestLog.GetQuestObjectives, questID)
+        if ok and type(objs) == "table" and #objs > 0 then
+            for _, obj in ipairs(objs) do
+                if type(obj) == "table" and not obj.finished and IsSafeStr(obj.text) then
+                    lines[#lines + 1] = obj.text
+                end
+            end
+            return lines
+        end
+    end
+    if GetQuestLogIndexByID and GetQuestLogLeaderBoard then
+        local okIdx, logIdx = pcall(GetQuestLogIndexByID, questID)
+        if okIdx and IsSafeNum(logIdx) and logIdx > 0 then
+            local num = (GetNumQuestLeaderBoards and GetNumQuestLeaderBoards(logIdx)) or 0
+            for i = 1, num do
+                local okD, desc, _, done = pcall(GetQuestLogLeaderBoard, i, logIdx)
+                if okD and IsSafeStr(desc) and not (done == true or done == 1) then
+                    lines[#lines + 1] = desc
+                end
+            end
+        end
+    end
+    return lines
+end
+
+--- Analyze a quest's unfinished objectives to identify Craft / AH / Vendor procurement quests.
+--- @param questID number|nil
+--- @param questTitle string|nil
+--- @param objLines string[]|nil
+--- @return table|nil
+function FP:GetQuestProcurementInfo(questID, questTitle, objLines)
+    local qNum = tonumber(questID)
+    local curated = qNum and CRAFT_PROCUREMENT_QUESTS[qNum] or nil
+    local lines = (type(objLines) == "table") and objLines or FetchUnfinishedObjectiveLines(qNum)
+    if not lines or #lines == 0 then
+        return nil
+    end
+
+    local hasCraft, hasVendor, hasDirect = false, false, false
+    local itemKinds = {}
+    for _, line in ipairs(lines) do
+        local kind = ClassifyProcurementObjective(line)
+        itemKinds[line] = kind
+        if kind == "CRAFT" then
+            hasCraft = true
+        elseif kind == "VENDOR" then
+            hasVendor = true
+        else
+            hasDirect = true
+        end
+    end
+
+    -- Some curated vendor quests (e.g. Dry Times / Supplying the Front) have drink/armor names not in generic pats
+    if curated and not hasCraft and not hasVendor and #lines > 0 then
+        if curated.kind == "CRAFT_AH" then
+            hasCraft = true
+            hasDirect = false
+        elseif curated.kind == "VENDOR" then
+            hasVendor = true
+            hasDirect = false
+        end
+    end
+
+    if not hasCraft and not hasVendor then
+        return nil
+    end
+
+    local isIt = UseItalian()
+    local note = curated and (isIt and curated.noteIt or curated.noteEn) or nil
+    return {
+        questID    = qNum,
+        isCraftAH  = hasCraft,
+        isVendor   = hasVendor,
+        allNonDrop = (hasCraft or hasVendor) and (not hasDirect),
+        note       = note,
+        itemKinds  = itemKinds,
+    }
+end
+
+--- Append quest objective lines plus Craft / AH / Vendor and hidden-quest hints to any GameTooltip.
+function FP:AppendQuestTooltipDetails(tooltip, questID, questTitle, objLines, procInfo, hiddenInfo)
+    if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+    local L = FP.L or {}
+    local lines = (type(objLines) == "table" and #objLines > 0) and objLines or FetchUnfinishedObjectiveLines(questID)
+    local pInfo = procInfo or (self.GetQuestProcurementInfo and self:GetQuestProcurementInfo(questID, questTitle, lines))
+    local hInfo = hiddenInfo or (self.GetHiddenQuestData and self:GetHiddenQuestData(questID, questTitle))
+
+    if pInfo then
+        local tagText = pInfo.allNonDrop
+            and (L["CRAFT_AH_PIN_TAG"] or "[Craft / Auction House / Vendor]")
+            or "[Craft / AH]"
+        tooltip:AddLine(tagText, 1.0, 0.66, 0.20, true)
+    end
+
+    if lines and #lines > 0 then
+        for _, line in ipairs(lines) do
+            local kind = pInfo and pInfo.itemKinds and pInfo.itemKinds[line] or nil
+            if kind == "CRAFT" then
+                local suffix = L["CRAFT_AH_SRC_CRAFT"] or "Craft / AH"
+                tooltip:AddLine(" - " .. tostring(line) .. " |cffffaa30[" .. suffix .. "]|r", 0.96, 0.90, 0.78, true)
+            elseif kind == "VENDOR" then
+                local suffix = L["CRAFT_AH_SRC_VENDOR"] or "Vendor"
+                tooltip:AddLine(" - " .. tostring(line) .. " |cff40e0ff[" .. suffix .. "]|r", 0.88, 0.96, 1.0, true)
+            else
+                tooltip:AddLine(" - " .. tostring(line), 0.9, 0.9, 0.9, true)
+            end
+        end
+    end
+
+    if pInfo then
+        local noteText = (IsSafeStr(pInfo.note) and pInfo.note)
+            or (hInfo and IsSafeStr(hInfo.desc) and hInfo.desc)
+            or (L["CRAFT_AH_PIN_RAW_NOTE"] or "Map mobs only drop raw reagents to craft these items — craft them via Professions, buy from Vendors, or buy on the Auction House (AH).")
+        tooltip:AddLine(noteText, 1.0, 0.85, 0.45, true)
+    elseif hInfo and IsSafeStr(hInfo.desc) then
+        tooltip:AddLine(hInfo.desc, 1.0, 0.88, 0.48, true)
+    end
+end
+
+-------------------------------------------------------------------------------
 -- Helper: Check if a Quest Belongs to a Dungeon
 -------------------------------------------------------------------------------
 function FP:GetDungeonForQuest(questID, questTitle)

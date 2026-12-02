@@ -9,7 +9,7 @@ local TWO_PI = 2 * math.pi
 
 -- State (target coordinates stored normalized in [0, 1])
 local waypointMapID, waypointX, waypointY, waypointTitle
-local waypointAction, waypointQuestID
+local waypointAction, waypointQuestID, waypointVisualAction
 local proxState = { allow = false, accum = 0, lastAt = 0, qid = nil, mapID = nil, x = nil, y = nil }
 local isInternalWaypointSync = false
 local lastInternalSuperTrackQID = nil
@@ -249,6 +249,12 @@ end
 
 local function ResolveQuestCoordsOnMap(questID, mapID, allowTransit)
     if not questID or not IsSafeNum(mapID) or not C_QuestLog then return nil, nil end
+    if FP.GetHiddenQuestData and not IsQuestReadyCompat(questID) then
+        local hPoi = FP:GetHiddenQuestData(questID, GetQuestTitleCompat(questID))
+        if hPoi and hPoi.mapID == mapID and IsSafeNum(hPoi.x) and IsSafeNum(hPoi.y) then
+            return hPoi.x / 100, hPoi.y / 100
+        end
+    end
     if FP.PickNearestMapPOI then
         local pMapID, px, py = GetPlayerPosNorm()
         local nx100, ny100 = FP:PickNearestMapPOI(questID, mapID, allowTransit, pMapID, px and (px * 100), py and (py * 100))
@@ -902,6 +908,7 @@ local PIN_ACTION_ICONS = {
     TURNIN     = "Interface\\GossipFrame\\ActiveQuestIcon",
     ACCEPT     = "Interface\\GossipFrame\\AvailableQuestIcon",
     COMPLETE   = "Interface\\Icons\\INV_Misc_Map_01",
+    CRAFT_AH   = "Interface\\Icons\\Trade_BlackSmithing",
     GRIND      = "Interface\\Icons\\Ability_Warrior_Revenge",
     GOTO       = "Interface\\Icons\\INV_Misc_Map_01",
     TRAIN      = "Interface\\Icons\\INV_Misc_Book_09",
@@ -953,6 +960,8 @@ local function SetPingRingColor(frame, action)
         frame.pingRing:SetVertexColor(1, 0.84, 0.12, 0.95)
     elseif action == "TRAIN" then
         frame.pingRing:SetVertexColor(0.35, 0.78, 1.0, 0.95)
+    elseif action == "CRAFT_AH" then
+        frame.pingRing:SetVertexColor(1.0, 0.56, 0.14, 0.95)
     else
         frame.pingRing:SetVertexColor(0, 1, 0.59, 0.9)
     end
@@ -1261,13 +1270,16 @@ local function UpdateMinimapPin(playerMapID, px, py, facing, yards)
     end
     if not minimapPin then return end
 
+    local visAction = waypointVisualAction or waypointAction
     local ringR, ringG, ringB = 0, 1, 0.59
-    if waypointAction == "TURNIN" or waypointAction == "ACCEPT" then
+    if visAction == "TURNIN" or visAction == "ACCEPT" then
         ringR, ringG, ringB = 1, 0.84, 0.12
+    elseif visAction == "CRAFT_AH" then
+        ringR, ringG, ringB = 1.0, 0.56, 0.14
     end
     UpdateMinimapIndicatorForTarget(
         minimapPin, minimapDots, false, playerMapID, px, py, waypointX, waypointY, facing, yards,
-        PIN_ACTION_ICONS[waypointAction or "GOTO"] or PIN_ACTION_ICONS.GOTO,
+        PIN_ACTION_ICONS[visAction or "GOTO"] or PIN_ACTION_ICONS.GOTO,
         ringR, ringG, ringB, 0.05, 1.0, 0.62
     )
 end
@@ -2222,6 +2234,8 @@ local function HideExtraZonePins()
         if ep.orderBadge then ep.orderBadge:Hide() end
         if ep.tex then ep.tex:Hide() end
         ep.stepData = nil
+        ep.procInfo = nil
+        ep.hiddenInfo = nil
         ep:SetSize(20, 20)
         ep.canvasNormX = nil
         ep.canvasNormY = nil
@@ -2240,7 +2254,7 @@ local function GetOrCreateExtraPin(index, parent)
 
     AttachPingRing(ep, 28)
 
-    -- Leave Blizzard's native World Map icon visible underneath; ring + badge + tooltip frame it
+    -- Leave Blizzard's native World Map icon visible underneath unless overridden (e.g. Craft/AH); ring + badge + tooltip frame it
     local tex = ep:CreateTexture(nil, "OVERLAY")
     ApplyPinIconTexture(tex, PIN_ACTION_ICONS.COMPLETE)
     tex:SetAllPoints()
@@ -2272,7 +2286,9 @@ local function GetOrCreateExtraPin(index, parent)
             if self.orderIndex then
                 GameTooltip:AddLine(string.format(L["TRAJ_STEP_ORDER"] or "Path step #%d", self.orderIndex), 0.35, 0.90, 1.0)
             end
-            if self.objLines then
+            if not (self.stepData and self.stepData.action == "TRAIN") and FP.AppendQuestTooltipDetails then
+                FP:AppendQuestTooltipDetails(GameTooltip, self.questID, self.questTitle, self.objLines, self.procInfo, self.hiddenInfo)
+            elseif self.objLines then
                 for _, line in ipairs(self.objLines) do
                     GameTooltip:AddLine(" - " .. tostring(line), 0.9, 0.9, 0.9, true)
                 end
@@ -2410,7 +2426,8 @@ local function UpdateExtraZonePinsAndTrails(proxyParent, currentMapID, w, h)
 
     if pinFrame and pinFrame.tex then
         local act = pinFrame.action
-        local keepCustomIcon = (act == "ACCEPT" or act == "TRAIN" or act == "FLY" or act == "SET_HEARTH" or act == "USE_HEARTH")
+        local visAct = pinFrame.visualAction
+        local keepCustomIcon = (act == "ACCEPT" or act == "TRAIN" or act == "FLY" or act == "SET_HEARTH" or act == "USE_HEARTH" or visAct == "CRAFT_AH")
         if primaryHasBlizzardPOI and not keepCustomIcon then
             pinFrame.tex:Hide()
         else
@@ -2486,6 +2503,11 @@ local function UpdateExtraZonePinsAndTrails(proxyParent, currentMapID, w, h)
             local qid = entry.questID
             local isReady = IsQuestReadyCompat(qid)
             local qTitle = GetQuestTitleCompat(qid)
+            local hiddenInfo = (not isReady and FP.GetHiddenQuestData) and FP:GetHiddenQuestData(qid, qTitle) or nil
+            local targetX, targetY = entry.x, entry.y
+            if hiddenInfo and hiddenInfo.mapID == currentMapID and IsSafeNum(hiddenInfo.x) and IsSafeNum(hiddenInfo.y) then
+                targetX, targetY = hiddenInfo.x / 100, hiddenInfo.y / 100
+            end
 
             local objLines = {}
             if C_QuestLog.GetQuestObjectives then
@@ -2499,20 +2521,34 @@ local function UpdateExtraZonePinsAndTrails(proxyParent, currentMapID, w, h)
                 end
             end
 
+            local procInfo = (not isReady and FP.GetQuestProcurementInfo)
+                and FP:GetQuestProcurementInfo(qid, qTitle, (#objLines > 0 and objLines or nil))
+                or nil
+
             local ep = GetOrCreateExtraPin(pinIdx, proxyParent)
             ep.questID = qid
-            ep.x = entry.x
-            ep.y = entry.y
+            ep.x = targetX
+            ep.y = targetY
             ep.isReady = isReady
             ep.orderIndex = nil
             ep.questTitle = qTitle or ("Quest " .. qid)
             ep.objLines = objLines
+            ep.procInfo = procInfo
+            ep.hiddenInfo = hiddenInfo
 
-            local actionType = isReady and "TURNIN" or "COMPLETE"
-            if ep.tex then ep.tex:Hide() end
-            SetPingRingColor(ep, actionType)
+            if procInfo and procInfo.allNonDrop and not isReady then
+                if ep.tex then
+                    ApplyPinIconTexture(ep.tex, PIN_ACTION_ICONS.CRAFT_AH)
+                    ep.tex:Show()
+                end
+                SetPingRingColor(ep, "CRAFT_AH")
+            else
+                local actionType = isReady and "TURNIN" or "COMPLETE"
+                if ep.tex then ep.tex:Hide() end
+                SetPingRingColor(ep, actionType)
+            end
 
-            PositionPinOnCanvas(ep, proxyParent, w, h, entry.x, entry.y, 24)
+            PositionPinOnCanvas(ep, proxyParent, w, h, targetX, targetY, 24)
             if highlightsOn then
                 ep:Show()
                 if ep.pingAnim and not ep.pingAnim:IsPlaying() then
@@ -2741,6 +2777,9 @@ local function EnsurePinFrame()
             if FP.selectedQuestID then
                 GameTooltip:AddLine(FP.L["TRAJ_ACTIVE_TAG"] or "[Selected Trajectory]", 0.35, 0.90, 1.0)
             end
+            if self.action ~= "TRAIN" and IsSafeNum(waypointQuestID) and waypointQuestID > 0 and FP.AppendQuestTooltipDetails then
+                FP:AppendQuestTooltipDetails(GameTooltip, waypointQuestID, self.title, nil, self.procInfo, self.hiddenInfo)
+            end
             GameTooltip:Show()
         end
     end)
@@ -2762,8 +2801,27 @@ function FP:UpdateMapPin(mapID, normX, normY, title, action)
     pinFrame.title = title or ""
     pinFrame.action = action or "GOTO"
     pinFrame.isReady = (pinFrame.action == "TURNIN")
-    ApplyPinIconTexture(pinFrame.tex, PIN_ACTION_ICONS[pinFrame.action] or PIN_ACTION_ICONS.GOTO)
-    SetPingRingColor(pinFrame, pinFrame.action)
+
+    local visualAction = pinFrame.action
+    local procInfo, hiddenInfo
+    if visualAction == "COMPLETE" and IsSafeNum(waypointQuestID) and waypointQuestID > 0 then
+        if FP.GetHiddenQuestData then
+            hiddenInfo = FP:GetHiddenQuestData(waypointQuestID, title)
+        end
+        if FP.GetQuestProcurementInfo then
+            procInfo = FP:GetQuestProcurementInfo(waypointQuestID, title)
+            if procInfo and procInfo.allNonDrop then
+                visualAction = "CRAFT_AH"
+            end
+        end
+    end
+    waypointVisualAction = visualAction
+    pinFrame.visualAction = visualAction
+    pinFrame.procInfo = procInfo
+    pinFrame.hiddenInfo = hiddenInfo
+
+    ApplyPinIconTexture(pinFrame.tex, PIN_ACTION_ICONS[visualAction] or PIN_ACTION_ICONS.GOTO)
+    SetPingRingColor(pinFrame, visualAction)
     local hr, hg, hb = FP:GetHudTextColor()
     pinFrame.label:SetTextColor(hr, hg, hb, 1)
     pinFrame.label:SetText(title or "")
@@ -2955,6 +3013,7 @@ function FP:ClearWaypoint()
     waypointY = nil
     waypointTitle = nil
     waypointAction = nil
+    waypointVisualAction = nil
     waypointQuestID = nil
     proxState.allow = false
     proxState.qid = nil

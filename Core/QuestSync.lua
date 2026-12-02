@@ -1019,6 +1019,11 @@ function FP:RebuildQuestSyncRoute()
         local knownZoneName = knownMapID and GetMapDisplayName(knownMapID, mapNameCache, metaCache) or nil
         local displayHeader = (knownZoneName and knownZoneName ~= "") and knownZoneName or q.header
 
+        local cleanTitle = q.title:gsub("^%[%d+[%+%*]?%]%s*", "")
+        local procInfo = (not isReady and self.GetQuestProcurementInfo)
+            and self:GetQuestProcurementInfo(qid, cleanTitle, objLines) or nil
+        local isCraftAH = (procInfo ~= nil and procInfo.allNonDrop == true)
+
         -- Format user-facing label
         local tag
         if isReady then
@@ -1027,6 +1032,8 @@ function FP:RebuildQuestSyncRoute()
             tag = L["SYNC_TAG_DUNGEON"] or "[Dungeon]"
         elseif isGroupOrDungeon then
             tag = L["SYNC_TAG_GROUP"] or "[Group]"
+        elseif isCraftAH then
+            tag = L["SYNC_TAG_CRAFT_AH"] or "[Craft/AH]"
         elseif inZone then
             tag = L["SYNC_TAG_ZONE"] or "[Zone]"
         elseif displayHeader and displayHeader ~= "" then
@@ -1035,7 +1042,6 @@ function FP:RebuildQuestSyncRoute()
             tag = ""
         end
 
-        local cleanTitle = q.title:gsub("^%[%d+[%+%*]?%]%s*", "")
         local stepText = string.format("%s [%d] %s", tag, q.level or playerLevel, cleanTitle)
         if not isReady and firstPending and firstPending ~= "" then
             stepText = stepText .. " - " .. firstPending
@@ -1060,6 +1066,7 @@ function FP:RebuildQuestSyncRoute()
             objectivesList = objLines,
             inCurrentZone  = inZone,
             isDungeon      = isGroupOrDungeon,
+            isCraftAH      = isCraftAH,
             isReady        = isReady,
             score          = score,
         }

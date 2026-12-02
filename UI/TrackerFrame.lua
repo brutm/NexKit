@@ -602,7 +602,9 @@ local function CreateStepRow(parent, index)
             local lvl = s.questLevel and ("[" .. tostring(s.questLevel) .. "] ") or ""
             GameTooltip:AddLine(lvl .. s.questHeader, 0.75, 0.85, 1.0)
         end
-        if s.objectivesList and #s.objectivesList > 0 then
+        if s.action ~= "TURNIN" and s.questId and FP.AppendQuestTooltipDetails then
+            FP:AppendQuestTooltipDetails(GameTooltip, s.questId, s.questTitle or s.text, s.objectivesList)
+        elseif s.objectivesList and #s.objectivesList > 0 then
             for _, objText in ipairs(s.objectivesList) do
                 GameTooltip:AddLine(" - " .. tostring(objText), 0.85, 0.85, 0.85, true)
             end
