@@ -770,6 +770,7 @@ local function HideSlotOverlay(ov)
     ov.isRecentLoot = false
     ov.isDimmed = false
     ov.hasPrimarySemantic = false
+    ov.hiddenByOcclusion = false
     ov.shouldShowOv = nil
     ov.shouldShowBtn = nil
     ov.targetRef = nil
@@ -889,8 +890,8 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
         local btn = CreateFrame("Button", nil, hostFrame)
         BuildSolidTrackButton(btn, 16, 16)
         btn:SetSize(16, 16)
-        btn:SetFrameStrata(hostFrame:GetFrameStrata() or "HIGH")
-        btn:SetFrameLevel(60)
+        btn:SetFrameStrata(hostFrame:GetFrameStrata() or "MEDIUM")
+        btn:SetFrameLevel(8)
         btn:RegisterForClicks("LeftButtonUp")
         btn.ownerOverlay = ov
 
@@ -1018,25 +1019,161 @@ local function IsWorldMapMaximized()
     return false
 end
 
-local function IsWorldMapBlockingTarget(targetRegion, windowStrata)
-    if not WorldMapFrame or IsForbiddenObj(WorldMapFrame) or not IsRegionVisible(WorldMapFrame) then
-        return false
+local OVERLAY_HOST_SKIP_SET = {}
+
+local function IsAncestorFrame(candidate, frame)
+    if not candidate or candidate == UIParent then return true end
+    local p = frame
+    local guard = 0
+    while p and not IsForbiddenObj(p) and guard < 12 do
+        if p == candidate then return true end
+        p = p.GetParent and p:GetParent() or nil
+        guard = guard + 1
     end
+    return false
+end
+
+local function IsTooltipSkipFrame(win)
+    return win == GameTooltip
+        or win == ItemRefTooltip
+        or win == ShoppingTooltip1
+        or win == ShoppingTooltip2
+        or win == EmbeddedItemTooltip
+end
+
+local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache)
+    local cacheKey = parentWindow or targetStrata or "__root__"
+    if blockingCache and blockingCache[cacheKey] then
+        return blockingCache[cacheKey]
+    end
+
+    local rects = {}
+    if blockingCache then
+        blockingCache[cacheKey] = rects
+    end
+
+    local pStrata = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameStrata and parentWindow:GetFrameStrata())
+        or targetStrata or "MEDIUM"
+    local pRank = STRATA_RANK[pStrata] or 3
+    local pLvl = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameLevel and parentWindow:GetFrameLevel()) or 1
+    if not IsSafeNum(pLvl) then pLvl = 1 end
+
+    local uiL, uiR, uiT, uiB = GetScaledRect(UIParent)
+    local uiW = (uiL and uiR) and (uiR - uiL) or 0
+    local uiH = (uiB and uiT) and (uiT - uiB) or 0
+    local seen = {}
+
+    local function ConsiderCandidate(win)
+        if not win or IsForbiddenObj(win) or seen[win] or OVERLAY_HOST_SKIP_SET[win]
+            or IsTooltipSkipFrame(win) or IsAncestorFrame(win, parentWindow) then
+            return
+        end
+        seen[win] = true
+        if not IsRegionVisible(win) then
+            return
+        end
+
+        local effAlpha = win.GetEffectiveAlpha and win:GetEffectiveAlpha()
+        if IsSafeNum(effAlpha) and effAlpha <= 0.05 then
+            return
+        end
+
+        local wStrata = (win.GetFrameStrata and win:GetFrameStrata()) or "MEDIUM"
+        local wRank = STRATA_RANK[wStrata] or 3
+        local wLvl = (win.GetFrameLevel and win:GetFrameLevel()) or 0
+        local safeWLvl = IsSafeNum(wLvl) and wLvl or 0
+        if not (wRank > pRank or (wRank == pRank and safeWLvl > pLvl)) then
+            return
+        end
+
+        local isWorldMap = (WorldMapFrame and win == WorldMapFrame) and true or false
+        local isSpecialPanel = isWorldMap
+            or (GameMenuFrame and win == GameMenuFrame)
+            or (SettingsPanel and win == SettingsPanel)
+            or (CinematicFrame and win == CinematicFrame)
+            or (MovieFrame and win == MovieFrame)
+        local isMouse = (win.IsMouseEnabled and win:IsMouseEnabled()) and true or false
+        local isToplevel = (win.IsToplevel and win:IsToplevel()) and true or false
+        local wName = win.GetName and win:GetName()
+        local isUIPanel = (IsSafeStr(wName) and UIPanelWindows and UIPanelWindows[wName] ~= nil) and true or false
+        if not (isSpecialPanel or isMouse or isToplevel or isUIPanel) then
+            return
+        end
+
+        if not isWorldMap then
+            local nC = (win.GetNumChildren and win:GetNumChildren()) or 0
+            local nR = (win.GetNumRegions and win:GetNumRegions()) or 0
+            if (not IsSafeNum(nC) or nC == 0) and (not IsSafeNum(nR) or nR == 0) then
+                return
+            end
+        end
+
+        local wl, wr, wt, wb = GetScaledRect(win)
+        if not wl or (wr - wl) <= 4 or (wt - wb) <= 4 then
+            return
+        end
+        if not isSpecialPanel and uiW > 0 and uiH > 0 then
+            if (wr - wl) >= uiW * 0.94 and (wt - wb) >= uiH * 0.94 then
+                return
+            end
+        end
+
+        rects[#rects + 1] = {
+            l = wl,
+            r = wr,
+            t = wt,
+            b = wb,
+            rank = wRank,
+            level = safeWLvl,
+        }
+    end
+
+    local function ScanChildren(container)
+        if not container or IsForbiddenObj(container) or not container.GetChildren then
+            return
+        end
+        local ok, children = pcall(function() return { container:GetChildren() } end)
+        if ok and type(children) == "table" then
+            for _, child in ipairs(children) do
+                ConsiderCandidate(child)
+            end
+        end
+    end
+
+    ScanChildren(UIParent)
+    if ContainerFrameContainer then
+        ScanChildren(ContainerFrameContainer)
+    end
+
+    return rects
+end
+
+local function IsRectBlockedByHigherWindow(rl, rr, rt, rb, parentWindow, targetStrata, blockingCache)
     if IsWorldMapMaximized() then
         return true
     end
-    local mStrata = (WorldMapFrame.GetFrameStrata and WorldMapFrame:GetFrameStrata()) or "HIGH"
-    local mRank = STRATA_RANK[mStrata] or 4
-    local wRank = STRATA_RANK[windowStrata or "MEDIUM"] or 3
-    if mRank < wRank then
+    if not rl then
         return false
     end
-    local ml, mr, mt, mb = GetScaledRect(WorldMapFrame)
-    local rl, rr, rt, rb = GetScaledRect(targetRegion)
-    if ml and rl then
-        return (rr > ml and rl < mr and rt > mb and rb < mt)
+    local rects = CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache)
+    local tol = 2.5
+    for _, b in ipairs(rects) do
+        if (rr - tol) > b.l and (rl + tol) < b.r and (rt - tol) > b.b and (rb + tol) < b.t then
+            return true
+        end
     end
     return false
+end
+
+local function IsTargetBlockedByHigherWindow(targetRegion, parentWindow, targetStrata, blockingCache)
+    if IsWorldMapMaximized() then
+        return true
+    end
+    local rl, rr, rt, rb = GetScaledRect(targetRegion)
+    if not rl then
+        return false
+    end
+    return IsRectBlockedByHigherWindow(rl, rr, rt, rb, parentWindow, targetStrata, blockingCache)
 end
 
 local function PositionFrameOverTarget(frame, hostFrame, targetRegion, parentWindow, levelOffset, minLevel)
@@ -1044,27 +1181,28 @@ local function PositionFrameOverTarget(frame, hostFrame, targetRegion, parentWin
         return false
     end
 
-    local tStrata = (targetRegion.GetFrameStrata and targetRegion:GetFrameStrata()) or nil
-    local wStrata = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameStrata and parentWindow:GetFrameStrata()) or nil
-    local baseStrata = (tStrata or wStrata) and PickHigherStrata(tStrata, wStrata) or "MEDIUM"
-
-    if IsWorldMapBlockingTarget(targetRegion, baseStrata) then
-        return false
+    local targetParent = (not targetRegion.GetFrameLevel and targetRegion.GetParent and targetRegion:GetParent()) or nil
+    if targetParent and IsForbiddenObj(targetParent) then
+        targetParent = nil
     end
 
-    -- Stay strictly above Blizzard's toplevel="true" MEDIUM ContainerFrames so overlays and '+'
-    -- buttons are never buried when bags are clicked/focused, while still remaining below DIALOG.
-    local strata = PickHigherStrata("HIGH", baseStrata)
-    local tLvl = (targetRegion.GetFrameLevel and targetRegion:GetFrameLevel()) or 1
-    local safeTargetLvl = IsSafeNum(tLvl) and tLvl or 1
-    local lvl = math.max(minLevel or 24, safeTargetLvl + (levelOffset or 22), 45)
+    -- Mirror target slot/container strata and sit just above its item textures/cooldowns so
+    -- higher panels (Talents, Character, Spellbook, WorldMap) naturally cover these overlays.
+    local tStrata = (targetRegion.GetFrameStrata and targetRegion:GetFrameStrata())
+        or (targetParent and targetParent.GetFrameStrata and targetParent:GetFrameStrata())
+        or nil
+    local wStrata = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameStrata and parentWindow:GetFrameStrata()) or nil
+    local strata = (tStrata or wStrata) and PickHigherStrata(tStrata, wStrata) or "MEDIUM"
 
-    if hostFrame ~= UIParent then
-        hostFrame:SetFrameStrata(strata)
-        hostFrame:SetFrameLevel(math.max(1, lvl - 5))
-        if not hostFrame:IsShown() then
-            hostFrame:Show()
-        end
+    local tLvl = (targetRegion.GetFrameLevel and targetRegion:GetFrameLevel())
+        or (targetParent and targetParent.GetFrameLevel and targetParent:GetFrameLevel())
+        or nil
+    local wLvl = (parentWindow and not IsForbiddenObj(parentWindow) and parentWindow.GetFrameLevel and parentWindow:GetFrameLevel()) or 1
+    local safeTargetLvl = IsSafeNum(tLvl) and tLvl or (IsSafeNum(wLvl) and (wLvl + 2) or 1)
+    local lvl = math.max(minLevel or 4, safeTargetLvl + (levelOffset or 3))
+
+    if hostFrame ~= UIParent and not hostFrame:IsShown() then
+        hostFrame:Show()
     end
 
     frame:SetFrameStrata(strata)
@@ -1081,8 +1219,8 @@ local function PositionFrameOverTarget(frame, hostFrame, targetRegion, parentWin
     return true, w, h, strata, lvl
 end
 
-local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
-    local ok, w, h, strata, lvl = PositionFrameOverTarget(ov, hostFrame, targetRegion, parentWindow, 22, 24)
+local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow, blockingCache)
+    local ok, w, h, strata, lvl = PositionFrameOverTarget(ov, hostFrame, targetRegion, parentWindow, 3, 4)
     if not ok then
         return false
     end
@@ -1111,10 +1249,11 @@ local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
         ov.trackBtn:ClearAllPoints()
         ov.trackBtn:SetPoint("TOPRIGHT", targetRegion, "TOPRIGHT", -1, -1)
         ov.trackBtn:SetFrameStrata(strata)
-        ov.trackBtn:SetFrameLevel(lvl + 20)
+        ov.trackBtn:SetFrameLevel(lvl + 2)
     end
     ov.targetRef = targetRegion
     ov.windowRef = parentWindow
+    ov.hiddenByOcclusion = IsTargetBlockedByHigherWindow(targetRegion, parentWindow, strata, blockingCache)
     return true
 end
 
@@ -1158,7 +1297,11 @@ local function ApplyDimSlotOverlay(ov, isOccupied)
         ov.trackBtn:Hide()
     end
     ov.shouldShowOv = true
-    ov:Show()
+    if ov.hiddenByOcclusion then
+        ov:Hide()
+    else
+        ov:Show()
+    end
 end
 
 local function ApplyHighlightColor(ov, col, borderAlpha, glowAlpha)
@@ -1167,7 +1310,11 @@ local function ApplyHighlightColor(ov, col, borderAlpha, glowAlpha)
     ov.glow:SetAlpha(borderAlpha >= 1.0 and 0.95 or 1)
     ov.glow:Show()
     ov.shouldShowOv = true
-    ov:Show()
+    if ov.hiddenByOcclusion then
+        ov:Hide()
+    else
+        ov:Show()
+    end
 end
 
 local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot, preKeepInfo, filterKey)
@@ -1194,8 +1341,8 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     if ov.badge then ov.badge:Hide() end
     if ov.badgeBg then ov.badgeBg:Hide() end
 
-    local currentStrata = (ov.GetFrameStrata and ov:GetFrameStrata()) or "HIGH"
-    local currentLevel = (ov.GetFrameLevel and ov:GetFrameLevel()) or 45
+    local currentStrata = (ov.GetFrameStrata and ov:GetFrameStrata()) or "MEDIUM"
+    local currentLevel = (ov.GetFrameLevel and ov:GetFrameLevel()) or 7
 
     if filterKey and not DoesBagItemMatchFilter(filterKey, recent, skillInfo, keepInfo, isTracked) then
         ApplyDimSlotOverlay(ov, (ov.itemID ~= nil or ov.itemName ~= nil))
@@ -1272,9 +1419,13 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
         if showBtn and (ov.itemID or ov.itemName) then
             ApplyTrackButtonVisual(ov)
             ov.trackBtn:SetFrameStrata(currentStrata)
-            ov.trackBtn:SetFrameLevel(currentLevel + 20)
+            ov.trackBtn:SetFrameLevel(currentLevel + 2)
             ov.shouldShowBtn = true
-            ov.trackBtn:Show()
+            if ov.hiddenByOcclusion then
+                ov.trackBtn:Hide()
+            else
+                ov.trackBtn:Show()
+            end
         else
             ov.trackBtn.hovered = false
             ov.shouldShowBtn = false
@@ -1287,13 +1438,16 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
     local host = CreateFrame("Frame", name, UIParent)
     host:SetAllPoints(UIParent)
     host:EnableMouse(false)
-    host:SetFrameStrata("HIGH")
+    host:SetFrameStrata("MEDIUM")
+    host:SetFrameLevel(1)
+    OVERLAY_HOST_SKIP_SET[host] = true
     host.accum = 0
     host:SetScript("OnUpdate", function(self, elapsed)
         self.accum = self.accum + elapsed
-        if self.accum < 0.05 then return end
+        if self.accum < 0.04 then return end
         self.accum = 0
         local pulseWave
+        local blockingCache = {}
         for _, ov in ipairs(poolTbl) do
             if ov:IsShown() or (ov.trackBtn and ov.trackBtn:IsShown()) or (ov.targetRef and ov.windowRef) then
                 local tr = ov.targetRef
@@ -1304,12 +1458,17 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
                     ov:Hide()
                     if ov.trackBtn then ov.trackBtn:Hide() end
                 else
-                    if SyncOverlayToTarget(ov, self, tr, wr) then
-                        if ov.shouldShowOv and not ov:IsShown() then
-                            ov:Show()
-                        end
-                        if ov.shouldShowBtn and ov.trackBtn and not ov.trackBtn:IsShown() then
-                            ov.trackBtn:Show()
+                    if SyncOverlayToTarget(ov, self, tr, wr, blockingCache) then
+                        if ov.hiddenByOcclusion then
+                            if ov:IsShown() then ov:Hide() end
+                            if ov.trackBtn and ov.trackBtn:IsShown() then ov.trackBtn:Hide() end
+                        else
+                            if ov.shouldShowOv and not ov:IsShown() then
+                                ov:Show()
+                            end
+                            if ov.shouldShowBtn and ov.trackBtn and not ov.trackBtn:IsShown() then
+                                ov.trackBtn:Show()
+                            end
                         end
                         if not ov.isDimmed and ov.isRecentLoot and ov:IsShown() then
                             if not pulseWave then
@@ -1366,7 +1525,7 @@ lootOverlayHost = CreateOverlayHost("NexusKitLootOverlayHost", lootOvPool, funct
     end
 end)
 
-local function UpdateLootElementOverlay(poolIdx, elem, slotIndex)
+local function UpdateLootElementOverlay(poolIdx, elem, slotIndex, blockingCache)
     if not elem or IsForbiddenObj(elem) then return false end
     if not IsSafeNum(slotIndex) or slotIndex <= 0 or not GetLootSlotInfo then
         return false
@@ -1398,7 +1557,7 @@ local function UpdateLootElementOverlay(poolIdx, elem, slotIndex)
         ov = CreateSlotOverlay(lootOverlayHost, 36, true, true)
         lootOvPool[poolIdx] = ov
     end
-    if not SyncOverlayToTarget(ov, lootOverlayHost, iconTarget, LootFrame) then
+    if not SyncOverlayToTarget(ov, lootOverlayHost, iconTarget, LootFrame, blockingCache) then
         HideSlotOverlay(ov)
         return false
     end
@@ -1418,13 +1577,14 @@ function FP:RefreshLootOverlays()
     end
 
     local used = 0
+    local blockingCache = {}
     if LootFrame.ScrollBox and not IsForbiddenObj(LootFrame.ScrollBox) and LootFrame.ScrollBox.ForEachFrame then
         pcall(LootFrame.ScrollBox.ForEachFrame, LootFrame.ScrollBox, function(frame, elementData)
             if not IsForbiddenObj(frame) and frame:IsVisible() then
                 local slot = (frame.GetSlotIndex and frame:GetSlotIndex())
                     or (elementData and (elementData.slotIndex or elementData.index))
                     or frame.slot
-                if UpdateLootElementOverlay(used + 1, frame, slot) then
+                if UpdateLootElementOverlay(used + 1, frame, slot, blockingCache) then
                     used = used + 1
                 end
             end
@@ -1434,7 +1594,7 @@ function FP:RefreshLootOverlays()
         for i = 1, numButtons do
             local btn = _G["LootButton" .. i]
             if btn and not IsForbiddenObj(btn) and btn:IsShown() then
-                if UpdateLootElementOverlay(used + 1, btn, btn.slot or i) then
+                if UpdateLootElementOverlay(used + 1, btn, btn.slot or i, blockingCache) then
                     used = used + 1
                 end
             end
@@ -2074,6 +2234,7 @@ function FP:RefreshProfSlotOverlays()
     EnsureCraftTrackAllButton()
     UpdateBlizzardReagentButtons()
     local used = 0
+    local blockingCache = {}
     local seenTargets = {}
     local forms = {}
     if ProfessionsFrame and ProfessionsFrame.CraftingPage and ProfessionsFrame.CraftingPage.SchematicForm then
@@ -2104,7 +2265,7 @@ function FP:RefreshProfSlotOverlays()
                             ov = CreateSlotOverlay(profOverlayHost, 36, true, false)
                             profOvPool[used] = ov
                         end
-                        if SyncOverlayToTarget(ov, profOverlayHost, targetBtn, ProfessionsFrame) then
+                        if SyncOverlayToTarget(ov, profOverlayHost, targetBtn, ProfessionsFrame, blockingCache) then
                             ApplyReagentOverlayState(ov, itemID, itemName, icon, link, true)
                         else
                             HideSlotOverlay(ov)
@@ -2133,7 +2294,7 @@ function FP:RefreshProfSlotOverlays()
                     local rLink = GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(idx, r)
                     local rID = ExtractItemIDFromLink(rLink)
                     local rIcon = rTex or (rID and GetItemIconCompat(rID)) or nil
-                    if SyncOverlayToTarget(ov, profOverlayHost, iconTarget, TradeSkillFrame) then
+                    if SyncOverlayToTarget(ov, profOverlayHost, iconTarget, TradeSkillFrame, blockingCache) then
                         ApplyReagentOverlayState(ov, rID, rName, rIcon, rLink, true)
                     else
                         HideSlotOverlay(ov)
@@ -2161,7 +2322,7 @@ function FP:RefreshProfSlotOverlays()
                     local rLink = GetCraftReagentItemLink and GetCraftReagentItemLink(idx, r)
                     local rID = ExtractItemIDFromLink(rLink)
                     local rIcon = rTex or (rID and GetItemIconCompat(rID)) or nil
-                    if SyncOverlayToTarget(ov, profOverlayHost, iconTarget, CraftFrame) then
+                    if SyncOverlayToTarget(ov, profOverlayHost, iconTarget, CraftFrame, blockingCache) then
                         ApplyReagentOverlayState(ov, rID, rName, rIcon, rLink, true)
                     else
                         HideSlotOverlay(ov)
@@ -3234,8 +3395,9 @@ local function EnsureBagLegendFrame()
     local f = CreateFrame("Frame", "NexusKitBagLegend", UIParent, "BackdropTemplate")
     local headerH = 14
     f:SetSize(200, 57)
-    f:SetFrameStrata("HIGH")
-    f:SetFrameLevel(85)
+    f:SetFrameStrata("MEDIUM")
+    f:SetFrameLevel(10)
+    OVERLAY_HOST_SKIP_SET[f] = true
     f:SetClampedToScreen(true)
     f:SetMovable(true)
     if f.SetDontSavePosition then f:SetDontSavePosition(true) end
@@ -3399,14 +3561,18 @@ local function FindBagMoneyFrame(win)
     return nil
 end
 
-local function UpdateBagLegend()
+local function UpdateBagLegend(blockingCache)
     if not IsAnyBagFrameVisible() or not IsBagLegendEnabled() then
-        if bagLegend then bagLegend:Hide() end
+        if bagLegend then
+            bagLegend.hiddenByOcclusion = false
+            bagLegend:Hide()
+        end
         return
     end
 
     local f = EnsureBagLegendFrame()
     if f.isDragging then return end
+    blockingCache = blockingCache or {}
 
     local uiScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
     if uiScale <= 0 then uiScale = 1 end
@@ -3456,12 +3622,20 @@ local function UpdateBagLegend()
         end
     end
 
-    local strata = PickHigherStrata("HIGH", maxStrata)
-    f:SetFrameStrata(strata)
+    local winStrata = (targetWin and not IsForbiddenObj(targetWin) and targetWin.GetFrameStrata and targetWin:GetFrameStrata())
+        or maxStrata or "MEDIUM"
+    local winLvl = (targetWin and not IsForbiddenObj(targetWin) and targetWin.GetFrameLevel and targetWin:GetFrameLevel()) or 4
+    if not IsSafeNum(winLvl) then winLvl = 4 end
+
     local savedPos = NexusKitDB and NexusKitDB.settings and NexusKitDB.settings.bagLegendPos
     if type(savedPos) == "table" and IsSafeNum(savedPos.x) and IsSafeNum(savedPos.y) then
-        ApplyBagLegendLayout(f, "floating")
-        f:SetFrameLevel(85)
+        if f.layoutMode ~= "floating" then
+            ApplyBagLegendLayout(f, "floating")
+        end
+        local legStrata = PickHigherStrata("MEDIUM", winStrata)
+        f.hiddenByOcclusion = false
+        f:SetFrameStrata(legStrata)
+        f:SetFrameLevel(math.max(20, winLvl + 12))
         f:ClearAllPoints()
         f:SetPoint("CENTER", UIParent, "CENTER", savedPos.x, savedPos.y)
         f:Show()
@@ -3509,11 +3683,32 @@ local function UpdateBagLegend()
 
             local availW = (coinsLeft - 10) - barLeft
             if availW >= 82 then
-                ApplyBagLegendLayout(f, "inline", availW)
-                local mfLvl = (mf.GetFrameLevel and mf:GetFrameLevel()) or 10
-                f:SetFrameLevel(math.max(85, mfLvl + 20))
+                local qAvailW = math.floor(availW)
+                if f.layoutMode ~= "inline" or f.lastInlineAvailW ~= qAvailW then
+                    ApplyBagLegendLayout(f, "inline", availW)
+                    f.lastInlineAvailW = qAvailW
+                end
+                local mfStrata = (mf.GetFrameStrata and mf:GetFrameStrata()) or winStrata
+                local legStrata = PickHigherStrata(winStrata, mfStrata)
+                local mfLvl = (mf.GetFrameLevel and mf:GetFrameLevel()) or (winLvl + 2)
+                if not IsSafeNum(mfLvl) then mfLvl = winLvl + 2 end
+                local legW = f:GetWidth() or 120
+                local legH = f:GetHeight() or 16
+                local midY = (barB + barT) * 0.5
+                if IsRectBlockedByHigherWindow(
+                    barLeft * uiScale, (barLeft + legW) * uiScale,
+                    (midY + legH * 0.5) * uiScale, (midY - legH * 0.5) * uiScale,
+                    targetWin, legStrata, blockingCache
+                ) then
+                    f.hiddenByOcclusion = true
+                    f:Hide()
+                    return
+                end
+                f.hiddenByOcclusion = false
+                f:SetFrameStrata(legStrata)
+                f:SetFrameLevel(mfLvl + 5)
                 f:ClearAllPoints()
-                f:SetPoint("LEFT", UIParent, "BOTTOMLEFT", barLeft, (barB + barT) * 0.5)
+                f:SetPoint("LEFT", UIParent, "BOTTOMLEFT", barLeft, midY)
                 f:Show()
                 return
             end
@@ -3522,25 +3717,41 @@ local function UpdateBagLegend()
 
     -- Fallback: compact floating box tucked cleanly below/beside the bag when no wide Money bar space exists
     if not targetLeft or not targetBottom then
+        f.hiddenByOcclusion = false
         f:Hide()
         return
     end
 
-    ApplyBagLegendLayout(f, "floating")
-    f:SetFrameLevel(85)
+    if f.layoutMode ~= "floating" then
+        ApplyBagLegendLayout(f, "floating")
+    end
     local legW = f:GetWidth() or 200
     local legH = f:GetHeight() or 57
     local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1024
 
+    local lU, rU, tU, bU
     f:ClearAllPoints()
     if targetBottom >= (legH + 6) then
         local rightX = math.max(legW + 4, math.min(uiW - 4, targetRight))
         f:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", rightX, targetBottom - 3)
+        rU, lU, tU, bU = rightX, rightX - legW, targetBottom - 3, (targetBottom - 3) - legH
     elseif targetLeft >= (legW + 10) then
         f:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", targetLeft - 6, targetBottom)
+        rU, lU, bU, tU = targetLeft - 6, (targetLeft - 6) - legW, targetBottom, targetBottom + legH
     else
-        f:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", math.max(legW + 4, targetRight), targetTop + 3)
+        local rightX = math.max(legW + 4, targetRight)
+        f:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", rightX, targetTop + 3)
+        rU, lU, bU, tU = rightX, rightX - legW, targetTop + 3, (targetTop + 3) + legH
     end
+
+    if IsRectBlockedByHigherWindow(lU * uiScale, rU * uiScale, tU * uiScale, bU * uiScale, targetWin, winStrata, blockingCache) then
+        f.hiddenByOcclusion = true
+        f:Hide()
+        return
+    end
+    f.hiddenByOcclusion = false
+    f:SetFrameStrata(winStrata)
+    f:SetFrameLevel(winLvl + 8)
     f:Show()
 end
 
@@ -3565,6 +3776,7 @@ function FP:RefreshBagOverlays()
     local recentEnabled = IsRecentLootHighlightEnabled()
     local keepEnabled = IsQuestKeepEnabled()
     local cachedBagSlots = {}
+    local blockingCache = {}
 
     local function AllocBagSlotOverlay(itemBtn, win)
         used = used + 1
@@ -3575,7 +3787,7 @@ function FP:RefreshBagOverlays()
         end
         ov.targetRef = itemBtn
         ov.windowRef = win
-        if SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win) then
+        if SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win, blockingCache) then
             return ov
         end
         HideSlotOverlay(ov)
@@ -3675,7 +3887,7 @@ function FP:RefreshBagOverlays()
     else
         bagOverlayHost:Hide()
     end
-    UpdateBagLegend()
+    UpdateBagLegend(blockingCache)
 end
 
 -------------------------------------------------------------------------------
@@ -4882,8 +5094,9 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
         self.lastSig = sig
         needRefresh = true
     else
-        -- Bags remain open with same signature: verify overlays haven't been cleared/hidden
-        if IsBagLegendEnabled() and (not bagLegend or not bagLegend:IsShown()) then
+        -- Bags remain open with same signature: keep legend synced with panel Z-order/occlusion
+        -- and verify slot overlays haven't been externally cleared.
+        if IsBagLegendEnabled() then
             UpdateBagLegend()
         end
         if not bagOverlayHost:IsShown() then
@@ -4891,7 +5104,7 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
         else
             local activeCount = 0
             for _, ov in ipairs(bagOvPool) do
-                if ov.targetRef and (ov:IsShown() or (ov.trackBtn and ov.trackBtn:IsShown())) then
+                if ov.targetRef and (ov:IsShown() or ov.hiddenByOcclusion or (ov.trackBtn and ov.trackBtn:IsShown())) then
                     activeCount = activeCount + 1
                 end
             end
