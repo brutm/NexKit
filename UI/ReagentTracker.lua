@@ -2950,20 +2950,45 @@ local BAG_LEGEND_ENTRIES = {
 
 local bagLegend = nil
 
+local function StartBagLegendDrag(f)
+    if not f then return end
+    f.isDragging = true
+    f:StartMoving()
+end
+
+local function StopBagLegendDrag(f)
+    if not f then return end
+    f.isDragging = false
+    f:StopMovingOrSizing()
+    if NexusKitDB and NexusKitDB.settings then
+        local ux, uy = UIParent:GetCenter()
+        local fx, fy = f:GetCenter()
+        if IsSafeNum(ux) and IsSafeNum(uy) and IsSafeNum(fx) and IsSafeNum(fy) then
+            NexusKitDB.settings.bagLegendPos = { x = fx - ux, y = fy - uy }
+        end
+    end
+end
+
 local function EnsureBagLegendFrame()
     if bagLegend then return bagLegend end
 
     local f = CreateFrame("Frame", "NexusKitBagLegend", UIParent, "BackdropTemplate")
-    local rowH = 18
-    local headerH = 22
-    local width = 178
-    local height = headerH + 6 + (#BAG_LEGEND_ENTRIES * rowH)
+    local cols = 2
+    local rowH = 13
+    local numRows = math.ceil(#BAG_LEGEND_ENTRIES / cols)
+    local headerH = 14
+    local width = 200
+    local height = headerH + 4 + (numRows * rowH)
     f:SetSize(width, height)
     f:SetFrameStrata("HIGH")
     f:SetFrameLevel(75)
     f:SetClampedToScreen(true)
+    f:SetMovable(true)
     if f.SetDontSavePosition then f:SetDontSavePosition(true) end
     f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", StartBagLegendDrag)
+    f:SetScript("OnDragStop", StopBagLegendDrag)
     f:SetBackdrop({
         bgFile   = "Interface\\Buttons\\WHITE8x8",
         edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -2986,15 +3011,17 @@ local function EnsureBagLegendFrame()
     f.divider:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    title:SetPoint("TOPLEFT", 8, -5)
-    title:SetPoint("RIGHT", -24, 0)
+    local tFont = title.GetFont and title:GetFont()
+    if tFont then title:SetFont(tFont, 9) end
+    title:SetPoint("TOPLEFT", 6, -3)
+    title:SetPoint("RIGHT", -18, 0)
     title:SetJustifyH("LEFT")
     title:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
     f.titleFs = title
 
     local closeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-    closeBtn:SetSize(16, 16)
-    closeBtn:SetPoint("TOPRIGHT", -4, -3)
+    closeBtn:SetSize(12, 12)
+    closeBtn:SetPoint("TOPRIGHT", -2, -2)
     closeBtn:SetBackdrop({
         bgFile   = "Interface\\Buttons\\WHITE8x8",
         edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3003,6 +3030,8 @@ local function EnsureBagLegendFrame()
     closeBtn:SetBackdropColor(0.16, 0.08, 0.10, 0.90)
     closeBtn:SetBackdropBorderColor(0.65, 0.30, 0.35, 0.85)
     local closeLbl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local cFont = closeLbl.GetFont and closeLbl:GetFont()
+    if cFont then closeLbl:SetFont(cFont, 9) end
     closeLbl:SetPoint("CENTER", 0, 0)
     closeLbl:SetText("×")
     closeLbl:SetTextColor(1.0, 0.72, 0.75, 1)
@@ -3025,17 +3054,25 @@ local function EnsureBagLegendFrame()
         end
     end)
 
+    local colW = math.floor((width - 10) / cols)
     f.rows = {}
     for idx, spec in ipairs(BAG_LEGEND_ENTRIES) do
+        local colIdx = (idx - 1) % cols
+        local rowIdx = math.floor((idx - 1) / cols)
+        local xOff = 5 + colIdx * colW
+        local yOff = -(headerH + 3 + rowIdx * rowH)
+
         local row = CreateFrame("Frame", nil, f)
-        row:SetPoint("TOPLEFT", 6, -(headerH + 4 + (idx - 1) * rowH))
-        row:SetPoint("TOPRIGHT", -6, -(headerH + 4 + (idx - 1) * rowH))
-        row:SetHeight(rowH)
+        row:SetPoint("TOPLEFT", f, "TOPLEFT", xOff, yOff)
+        row:SetSize(colW - 2, rowH)
         row:EnableMouse(true)
+        row:RegisterForDrag("LeftButton")
+        row:SetScript("OnDragStart", function() StartBagLegendDrag(f) end)
+        row:SetScript("OnDragStop", function() StopBagLegendDrag(f) end)
 
         local sw = CreateFrame("Frame", nil, row, "BackdropTemplate")
-        sw:SetSize(12, 12)
-        sw:SetPoint("LEFT", 2, 0)
+        sw:SetSize(9, 9)
+        sw:SetPoint("LEFT", 1, 0)
         sw:SetBackdrop({
             bgFile   = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3048,7 +3085,7 @@ local function EnsureBagLegendFrame()
         if spec.badgeText then
             local bTxt = sw:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             local fpPath = bTxt.GetFont and bTxt:GetFont()
-            bTxt:SetFont(fpPath or "Fonts\\FRIZQT__.TTF", 7, "OUTLINE")
+            bTxt:SetFont(fpPath or "Fonts\\FRIZQT__.TTF", 6, "OUTLINE")
             bTxt:SetPoint("CENTER", 0, 0)
             bTxt:SetText(spec.badgeText)
             bTxt:SetTextColor(1.0, 0.82, 0.96, 1)
@@ -3056,9 +3093,9 @@ local function EnsureBagLegendFrame()
 
         local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         local lFont = lbl.GetFont and lbl:GetFont()
-        if lFont then lbl:SetFont(lFont, 10) end
-        lbl:SetPoint("LEFT", sw, "RIGHT", 6, 0)
-        lbl:SetPoint("RIGHT", -2, 0)
+        if lFont then lbl:SetFont(lFont, 9) end
+        lbl:SetPoint("LEFT", sw, "RIGHT", 4, 0)
+        lbl:SetPoint("RIGHT", -1, 0)
         lbl:SetJustifyH("LEFT")
         lbl:SetWordWrap(false)
         lbl:SetTextColor(0.95, 0.96, 0.98, 1)
@@ -3068,7 +3105,7 @@ local function EnsureBagLegendFrame()
         row:SetScript("OnEnter", function(self)
             if not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
             local L = FP.L or {}
-            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:SetText(L[self.spec.labelKey] or self.spec.fallback, self.spec.color.r, self.spec.color.g, self.spec.color.b)
             GameTooltip:AddLine(L[self.spec.tipKey] or self.spec.fallbackTip, 0.92, 0.94, 0.96, true)
             GameTooltip:Show()
@@ -3099,51 +3136,85 @@ local function UpdateBagLegend()
     f.headerBg:SetColorTexture(ACCENT.r * 0.16, ACCENT.g * 0.22, ACCENT.b * 0.22, 0.65)
     f.divider:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
     f.titleFs:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
-    f.titleFs:SetText("NexKit — " .. (L["BAG_LEGEND_TITLE"] or "Bag Legend"))
+    f.titleFs:SetText("NexKit — " .. (L["BAG_LEGEND_TITLE"] or "Legend"))
 
     for _, row in ipairs(f.rows) do
         row.lbl:SetText(L[row.spec.labelKey] or row.spec.fallback)
     end
 
+    if f.isDragging then return end
+
     local uiScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
     if uiScale <= 0 then uiScale = 1 end
-    local minLeft, maxRight, topY, maxStrata
-    ForEachVisibleBagFrame(function(win)
+
+    -- Match strata of open bag frames so the legend always stays cleanly visible above them
+    local maxStrata
+    local targetLeft, targetRight, targetBottom, targetTop
+    local function ReadWinRect(win)
+        if not IsRegionVisible(win) then return nil end
         local eff = (win.GetEffectiveScale and win:GetEffectiveScale()) or uiScale
         local ratio = eff / uiScale
         local l = win.GetLeft and win:GetLeft()
         local r = win.GetRight and win:GetRight()
+        local b = win.GetBottom and win:GetBottom()
         local t = win.GetTop and win:GetTop()
-        if IsSafeNum(l) and IsSafeNum(r) and IsSafeNum(t) then
-            local sl, sr, st = l * ratio, r * ratio, t * ratio
-            if not minLeft or sl < minLeft then minLeft = sl end
-            if not maxRight or sr > maxRight then maxRight = sr end
-            if not topY or st > topY then topY = st end
-            local stStr = win.GetFrameStrata and win:GetFrameStrata()
-            if stStr then maxStrata = PickHigherStrata(maxStrata, stStr) end
+        if IsSafeNum(l) and IsSafeNum(r) and IsSafeNum(b) and IsSafeNum(t) then
+            return l * ratio, r * ratio, b * ratio, t * ratio
+        end
+        return nil
+    end
+
+    ForEachVisibleBagFrame(function(win)
+        local stStr = win.GetFrameStrata and win:GetFrameStrata()
+        if stStr then maxStrata = PickHigherStrata(maxStrata, stStr) end
+        local sl, sr, sb, st = ReadWinRect(win)
+        if sl then
+            if not targetBottom or sb < targetBottom then
+                targetLeft, targetRight, targetBottom, targetTop = sl, sr, sb, st
+            end
         end
     end)
 
-    if not minLeft or not topY then
-        f:Hide()
-        return
+    -- Prefer CombinedBags or Backpack (ContainerFrame1) directly since that is where the Money/Gold bar sits
+    if IsRegionVisible(ContainerFrameCombinedBags) then
+        local sl, sr, sb, st = ReadWinRect(ContainerFrameCombinedBags)
+        if sl then targetLeft, targetRight, targetBottom, targetTop = sl, sr, sb, st end
+    elseif IsRegionVisible(_G["ContainerFrame1"]) then
+        local sl, sr, sb, st = ReadWinRect(_G["ContainerFrame1"])
+        if sl then targetLeft, targetRight, targetBottom, targetTop = sl, sr, sb, st end
     end
 
     local strata = PickHigherStrata("HIGH", maxStrata)
     f:SetFrameStrata(strata)
     f:SetFrameLevel(75)
 
-    local legW = f:GetWidth() or 178
-    local legH = f:GetHeight() or 118
+    local savedPos = NexusKitDB and NexusKitDB.settings and NexusKitDB.settings.bagLegendPos
+    if type(savedPos) == "table" and IsSafeNum(savedPos.x) and IsSafeNum(savedPos.y) then
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "CENTER", savedPos.x, savedPos.y)
+        f:Show()
+        return
+    end
+
+    if not targetLeft or not targetBottom then
+        f:Hide()
+        return
+    end
+
+    local legW = f:GetWidth() or 200
+    local legH = f:GetHeight() or 56
     local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1024
-    local uiH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 768
-    local anchorY = math.max(legH + 8, math.min(uiH - 8, topY))
 
     f:ClearAllPoints()
-    if minLeft >= (legW + 14) then
-        f:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", minLeft - 8, anchorY)
+    if targetBottom >= (legH + 6) then
+        -- Anchor cleanly right underneath the gold bar at the bottom of the bag
+        local rightX = math.max(legW + 4, math.min(uiW - 4, targetRight))
+        f:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", rightX, targetBottom - 3)
+    elseif targetLeft >= (legW + 10) then
+        -- Screen-bottom fallback: place flush to the bottom-left of the gold bag
+        f:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", targetLeft - 6, targetBottom)
     else
-        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", math.min(uiW - legW - 8, maxRight + 8), anchorY)
+        f:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMLEFT", math.max(legW + 4, targetRight), targetTop + 3)
     end
     f:Show()
 end

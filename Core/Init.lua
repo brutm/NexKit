@@ -1893,11 +1893,18 @@ local function HandleSlashCommand(input)
         FP:Print((FP.L and FP.L["RECENT_LOOT_CLEARED"]) or "Recent loot highlights cleared.")
     elseif cmd == "legend" or cmd == "baglegend" or cmd == "legenda" then
         if NexusKitDB and NexusKitDB.settings then
-            local nextState = not (NexusKitDB.settings.showBagLegend ~= false)
-            NexusKitDB.settings.showBagLegend = nextState
-            if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
-            local statusStr = nextState and "|cff00ff00ATTIVATA|r" or "|cffff0000DISATTIVATA|r"
-            FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": " .. statusStr)
+            if rest:lower() == "reset" or rest:lower() == "ripristina" then
+                NexusKitDB.settings.bagLegendPos = nil
+                NexusKitDB.settings.showBagLegend = true
+                if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
+                FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": posizione ripristinata sotto i gold.")
+            else
+                local nextState = not (NexusKitDB.settings.showBagLegend ~= false)
+                NexusKitDB.settings.showBagLegend = nextState
+                if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
+                local statusStr = nextState and "|cff00ff96ATTIVATA|r" or "|cffff4444DISATTIVATA|r"
+                FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": " .. statusStr)
+            end
         end
     elseif cmd == "buffs" or cmd == "buff" then
         if FP.ToggleBuffAdvisor then
