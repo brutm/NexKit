@@ -62,6 +62,7 @@ local enUS = {
     UI_MINIMIZE_BTN         = "Collapse window",
     UI_EXPAND_BTN           = "Expand window",
     UI_RESIZE_SCALE_TIP     = "Drag the bottom-right corner or use Ctrl + Mouse Wheel to resize.",
+    UI_TITLE_TOGGLE_TIP     = "Click the title to collapse/expand (Drag to move).",
     SETTING_LOCK_FRAMES     = "Lock frames",
     SETTING_LANGUAGE        = "Language",
     LANGUAGE_AUTO           = "Auto (Client)",

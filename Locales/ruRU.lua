@@ -55,6 +55,7 @@ FP.Locales["ruRU"] = {
     UI_MINIMIZE_BTN         = "Свернуть окно",
     UI_EXPAND_BTN           = "Развернуть окно",
     UI_RESIZE_SCALE_TIP     = "Потяните за правый нижний угол или используйте Ctrl + Колесо для изменения размера.",
+    UI_TITLE_TOGGLE_TIP     = "Нажмите на заголовок, чтобы свернуть/развернуть (Потяните для перемещения).",
     SETTING_LOCK_FRAMES     = "Заблокировать окна",
     SETTING_LANGUAGE        = "Язык",
     LANGUAGE_AUTO           = "Авто (Клиент)",

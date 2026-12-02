@@ -337,20 +337,27 @@ end
 
 local itemBtn, SyncItemButtonLayout
 
-tracker:SetScript("OnDragStart", function(self)
+local function StartTrackerDrag(self)
     if not (NexusKitDB and NexusKitDB.settings and NexusKitDB.settings.locked) then
         if itemBtn and not (InCombatLockdown and InCombatLockdown()) then
             itemBtn:Hide()
         end
-        self:StartMoving()
+        tracker.isDragging = true
+        tracker:StartMoving()
     end
-end)
-tracker:SetScript("OnDragStop", function(self)
-    self:StopMovingOrSizing()
+end
+
+local function StopTrackerDrag(self)
+    tracker.isDragging = false
+    tracker.lastDragStopAt = (GetTime and GetTime()) or 0
+    tracker:StopMovingOrSizing()
     PinTopLeftAnchor()
     SaveTrackerGeometry()
     SyncItemButtonLayout()
-end)
+end
+
+tracker:SetScript("OnDragStart", StartTrackerDrag)
+tracker:SetScript("OnDragStop", StopTrackerDrag)
 
 -- Resize handle
 local resizer = CreateFrame("Button", nil, tracker)
@@ -404,6 +411,27 @@ titleText:SetPoint("RIGHT", settingsBtn, "LEFT", -6, 0)
 titleText:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
 titleText:SetJustifyH("LEFT")
 titleText:SetWordWrap(false)
+
+-- Clickable title overlay (click collapses/expands tracker; drag still moves when unlocked)
+local titleClickBtn = CreateFrame("Button", nil, titleBar)
+titleClickBtn:SetPoint("TOPLEFT", titleBar, "TOPLEFT", 0, 0)
+titleClickBtn:SetPoint("BOTTOMRIGHT", settingsBtn, "BOTTOMLEFT", -4, 0)
+titleClickBtn:RegisterForClicks("LeftButtonUp")
+titleClickBtn:RegisterForDrag("LeftButton")
+local titleHoverBg = titleClickBtn:CreateTexture(nil, "HIGHLIGHT")
+titleHoverBg:SetTexture("Interface\\Buttons\\WHITE8x8")
+titleHoverBg:SetVertexColor(1, 1, 1, 0.08)
+titleHoverBg:SetAllPoints()
+titleClickBtn:SetScript("OnDragStart", StartTrackerDrag)
+titleClickBtn:SetScript("OnDragStop", StopTrackerDrag)
+titleClickBtn:SetScript("OnEnter", function(self)
+    local L = FP.L or {}
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(minimized and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), ACCENT.r, ACCENT.g, ACCENT.b)
+    GameTooltip:AddLine(L["UI_TITLE_TOGGLE_TIP"] or "Clicca sul titolo per aprire/chiudere (Trascina per spostare).", 0.85, 0.85, 0.85, true)
+    GameTooltip:Show()
+end)
+titleClickBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
 -- Minimize button (~20% smaller)
 local minimizeBtn = CreateFrame("Button", nil, titleBar)
@@ -877,9 +905,22 @@ local function RestoreTrackerGeometry()
     SaveTrackerGeometry()
 end
 
+local function ToggleTrackerMinimizedFromHeader(self)
+    local now = (GetTime and GetTime()) or 0
+    if tracker.isDragging or (tracker.lastDragStopAt and (now - tracker.lastDragStopAt) < 0.15) then
+        return
+    end
+    ApplyMinimizedState(not minimized, false)
+    if self and GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+        local onEnter = self:GetScript("OnEnter")
+        if onEnter then onEnter(self) end
+    end
+end
+
 minimizeBtn:SetScript("OnClick", function()
     ApplyMinimizedState(not minimized, false)
 end)
+titleClickBtn:SetScript("OnClick", ToggleTrackerMinimizedFromHeader)
 
 -------------------------------------------------------------------------------
 -- Scale & Refresh API

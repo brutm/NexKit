@@ -3982,6 +3982,7 @@ end
 
 local function StopReagentHudDrag()
     hud.isDragging = false
+    hud.lastDragStopAt = (GetTime and GetTime()) or 0
     hud:StopMovingOrSizing()
     PinReagentHudTopLeft(hud)
     SaveReagentHudPos(hud)
@@ -4052,14 +4053,67 @@ hudTitle:SetJustifyH("LEFT")
 hudTitle:SetWordWrap(false)
 hudTitle:SetTextColor(TRACKED.r, TRACKED.g, TRACKED.b, 1)
 
+local hudTitleClickBtn = CreateFrame("Button", nil, hud)
+hudTitleClickBtn:SetPoint("TOPLEFT", hud, "TOPLEFT", 2, -1)
+hudTitleClickBtn:SetPoint("RIGHT", hudClearBtn, "LEFT", -3, 0)
+hudTitleClickBtn:SetHeight(22)
+hudTitleClickBtn:SetFrameLevel((hud:GetFrameLevel() or 5) + 4)
+hudTitleClickBtn:RegisterForClicks("LeftButtonUp")
+hudTitleClickBtn:RegisterForDrag("LeftButton")
+local hudTitleHl = hudTitleClickBtn:CreateTexture(nil, "HIGHLIGHT")
+hudTitleHl:SetTexture("Interface\\Buttons\\WHITE8x8")
+hudTitleHl:SetVertexColor(1, 1, 1, 0.08)
+hudTitleHl:SetAllPoints()
+
+local function ShowReagentTitleTip(self)
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
+        local L = FP.L or {}
+        local isMin = GetSettings().reagentHudMinimized == true
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(isMin and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), TRACKED.r, TRACKED.g, TRACKED.b)
+        GameTooltip:AddLine(L["UI_TITLE_TOGGLE_TIP"] or "Clicca sul titolo per aprire/chiudere (Trascina per spostare).", 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end
+end
+
+local function ToggleReagentHudMinimized()
+    if not NexusKitDB then return end
+    if type(NexusKitDB.settings) ~= "table" then NexusKitDB.settings = {} end
+    local cur = NexusKitDB.settings.reagentHudMinimized == true
+    NexusKitDB.settings.reagentHudMinimized = not cur
+    PinReagentHudTopLeft(hud)
+    SaveReagentHudPos(hud)
+    FP:RefreshTrackedReagentsHUD()
+end
+
+hudTitleClickBtn:SetScript("OnDragStart", function() StartReagentHudDrag() end)
+hudTitleClickBtn:SetScript("OnDragStop", function() StopReagentHudDrag() end)
+hudTitleClickBtn:SetScript("OnEnter", ShowReagentTitleTip)
+hudTitleClickBtn:SetScript("OnLeave", function()
+    if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
+        GameTooltip:Hide()
+    end
+end)
+hudTitleClickBtn:SetScript("OnClick", function(self)
+    local now = (GetTime and GetTime()) or 0
+    if hud.isDragging or (hud.lastDragStopAt and (now - hud.lastDragStopAt) < 0.15) then
+        return
+    end
+    ToggleReagentHudMinimized()
+    if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+        ShowReagentTitleTip(self)
+    end
+end)
+
 local function UpdateReagentTitleAnchor()
+    local rightAnchor = hudClearBtn:IsShown() and hudClearBtn or hudLockBtn
     hudTitle:ClearAllPoints()
     hudTitle:SetPoint("TOPLEFT", 8, -6)
-    if hudClearBtn:IsShown() then
-        hudTitle:SetPoint("RIGHT", hudClearBtn, "LEFT", -4, 0)
-    else
-        hudTitle:SetPoint("RIGHT", hudLockBtn, "LEFT", -4, 0)
-    end
+    hudTitle:SetPoint("RIGHT", rightAnchor, "LEFT", -4, 0)
+    hudTitleClickBtn:ClearAllPoints()
+    hudTitleClickBtn:SetPoint("TOPLEFT", hud, "TOPLEFT", 2, -1)
+    hudTitleClickBtn:SetPoint("RIGHT", rightAnchor, "LEFT", -3, 0)
+    hudTitleClickBtn:SetHeight(22)
 end
 
 function FP:ApplyReagentHudScale()
@@ -4119,15 +4173,7 @@ hudResizer:SetScript("OnMouseUp", function()
     FP:RefreshTrackedReagentsHUD()
 end)
 
-hudCollapseBtn:SetScript("OnClick", function()
-    if not NexusKitDB then return end
-    if type(NexusKitDB.settings) ~= "table" then NexusKitDB.settings = {} end
-    local cur = NexusKitDB.settings.reagentHudMinimized == true
-    NexusKitDB.settings.reagentHudMinimized = not cur
-    PinReagentHudTopLeft(hud)
-    SaveReagentHudPos(hud)
-    FP:RefreshTrackedReagentsHUD()
-end)
+hudCollapseBtn:SetScript("OnClick", ToggleReagentHudMinimized)
 hudCollapseBtn:SetScript("OnEnter", function(self)
     if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
         local L = FP.L or {}

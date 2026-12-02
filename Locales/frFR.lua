@@ -55,6 +55,7 @@ FP.Locales["frFR"] = {
     UI_MINIMIZE_BTN         = "Réduire la fenêtre",
     UI_EXPAND_BTN           = "Développer la fenêtre",
     UI_RESIZE_SCALE_TIP     = "Faites glisser le coin inférieur droit ou utilisez Ctrl + Molette pour redimensionner.",
+    UI_TITLE_TOGGLE_TIP     = "Cliquez sur le titre pour réduire/développer (Glissez pour déplacer).",
     SETTING_LOCK_FRAMES     = "Verrouiller les fenêtres",
     SETTING_LANGUAGE        = "Langue",
     LANGUAGE_AUTO           = "Auto (Client)",

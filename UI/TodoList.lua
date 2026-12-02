@@ -109,6 +109,46 @@ local function CreateResizeGrip(parentFrame, size, onMouseDown, onMouseUp)
     return grip
 end
 
+local function CreateTitleToggleButton(parentFrame, leftOff, topOff, height, rightControl, onDragStart, onDragStop, onToggle, getIsMinimized)
+    local btn = CreateFrame("Button", nil, parentFrame)
+    btn:SetPoint("TOPLEFT", parentFrame, "TOPLEFT", leftOff, topOff)
+    btn:SetPoint("RIGHT", rightControl, "LEFT", -3, 0)
+    btn:SetHeight(height)
+    btn:SetFrameLevel((parentFrame:GetFrameLevel() or 5) + 4)
+    btn:RegisterForClicks("LeftButtonUp")
+    btn:RegisterForDrag("LeftButton")
+
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\Buttons\\WHITE8x8")
+    hl:SetVertexColor(1, 1, 1, 0.08)
+    hl:SetAllPoints()
+
+    local function ShowTip(self)
+        local L = FP.L or {}
+        local isMin = getIsMinimized and getIsMinimized()
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(isMin and (L["UI_EXPAND_BTN"] or "Espandi finestra") or (L["UI_MINIMIZE_BTN"] or "Rimpicciolisci finestra"), ACCENT.r, ACCENT.g, ACCENT.b)
+        GameTooltip:AddLine(L["UI_TITLE_TOGGLE_TIP"] or "Clicca sul titolo per aprire/chiudere (Trascina per spostare).", 0.85, 0.85, 0.85, true)
+        GameTooltip:Show()
+    end
+
+    btn:SetScript("OnDragStart", onDragStart)
+    btn:SetScript("OnDragStop", onDragStop)
+    btn:SetScript("OnEnter", ShowTip)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    btn:SetScript("OnClick", function(self)
+        local now = (GetTime and GetTime()) or 0
+        if parentFrame.isDragging or (parentFrame.lastDragStopAt and (now - parentFrame.lastDragStopAt) < 0.15) then
+            return
+        end
+        onToggle()
+        if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(self) then
+            ShowTip(self)
+        end
+    end)
+    return btn
+end
+
 -------------------------------------------------------------------------------
 -- DB Helpers
 -------------------------------------------------------------------------------
@@ -165,16 +205,21 @@ todoFrame:EnableMouse(true)
 todoFrame:EnableMouseWheel(true)
 todoFrame:SetClampedToScreen(true)
 todoFrame:RegisterForDrag("LeftButton")
-todoFrame:SetScript("OnDragStart", function(self)
-    self.isDragging = true
-    self:StartMoving()
-end)
-todoFrame:SetScript("OnDragStop", function(self)
-    self.isDragging = false
-    self:StopMovingOrSizing()
-    PinFrameTopLeft(self)
-    SaveScaledFramePos(self, "todoFramePos")
-end)
+local function StartTodoFrameDrag()
+    todoFrame.isDragging = true
+    todoFrame:StartMoving()
+end
+
+local function StopTodoFrameDrag()
+    todoFrame.isDragging = false
+    todoFrame.lastDragStopAt = (GetTime and GetTime()) or 0
+    todoFrame:StopMovingOrSizing()
+    PinFrameTopLeft(todoFrame)
+    SaveScaledFramePos(todoFrame, "todoFramePos")
+end
+
+todoFrame:SetScript("OnDragStart", StartTodoFrameDrag)
+todoFrame:SetScript("OnDragStop", StopTodoFrameDrag)
 todoFrame:Hide()
 
 _G["NexusKitTodoFrame"] = todoFrame
@@ -948,12 +993,17 @@ todoFrame:SetScript("OnSizeChanged", function(self)
     end
 end)
 
-todoMinimizeBtn:SetScript("OnClick", function()
+local function ToggleTodoFrameMinimized()
     local cur = GetSettings().todoFrameMinimized == true
     ApplyTodoFrameMinimized(not cur, false)
     if not (GetSettings().todoFrameMinimized == true) then
         FP:RefreshTodoListUI()
     end
+end
+
+todoMinimizeBtn:SetScript("OnClick", ToggleTodoFrameMinimized)
+CreateTitleToggleButton(todoFrame, 6, -4, 28, todoMinimizeBtn, StartTodoFrameDrag, StopTodoFrameDrag, ToggleTodoFrameMinimized, function()
+    return GetSettings().todoFrameMinimized == true
 end)
 todoMinimizeBtn:SetScript("OnEnter", function(self)
     local L = FP.L or {}
@@ -1001,18 +1051,23 @@ local function SaveHudPosition()
 end
 
 todoHud:RegisterForDrag("LeftButton")
-todoHud:SetScript("OnDragStart", function(self)
+local function StartTodoHudDrag()
     local s = GetSettings()
     if s.todoHudLocked == true then return end
-    self.isDragging = true
-    self:StartMoving()
-end)
-todoHud:SetScript("OnDragStop", function(self)
-    self.isDragging = false
-    self:StopMovingOrSizing()
-    PinFrameTopLeft(self)
+    todoHud.isDragging = true
+    todoHud:StartMoving()
+end
+
+local function StopTodoHudDrag()
+    todoHud.isDragging = false
+    todoHud.lastDragStopAt = (GetTime and GetTime()) or 0
+    todoHud:StopMovingOrSizing()
+    PinFrameTopLeft(todoHud)
     SaveHudPosition()
-end)
+end
+
+todoHud:SetScript("OnDragStart", StartTodoHudDrag)
+todoHud:SetScript("OnDragStop", StopTodoHudDrag)
 todoHud:Hide()
 
 todoHud.headerBg = todoHud:CreateTexture(nil, "BACKGROUND", nil, 1)
@@ -1097,13 +1152,18 @@ end, function()
 end)
 todoHudResizer:SetPoint("BOTTOMRIGHT", -1, 1)
 
-hudCollapseBtn:SetScript("OnClick", function()
+local function ToggleTodoHudMinimized()
     EnsureTodoTables()
     local cur = GetSettings().todoHudMinimized == true
     NexusKitDB.settings.todoHudMinimized = not cur
     PinFrameTopLeft(todoHud)
     SaveHudPosition()
     FP:RefreshTodoHUD()
+end
+
+hudCollapseBtn:SetScript("OnClick", ToggleTodoHudMinimized)
+CreateTitleToggleButton(todoHud, 4, -1, 20, hudCollapseBtn, StartTodoHudDrag, StopTodoHudDrag, ToggleTodoHudMinimized, function()
+    return GetSettings().todoHudMinimized == true
 end)
 hudCollapseBtn:SetScript("OnEnter", function(self)
     local L = FP.L or {}
