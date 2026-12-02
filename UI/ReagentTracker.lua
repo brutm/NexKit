@@ -1041,6 +1041,69 @@ local function IsTooltipSkipFrame(win)
         or win == EmbeddedItemTooltip
 end
 
+local KNOWN_OCCLUDING_PANELS = {
+    PlayerTalentFrame = true,
+    ClassTalentFrame = true,
+    PlayerSpellsFrame = true,
+    TalentFrame = true,
+    CharacterFrame = true,
+    SpellBookFrame = true,
+    ProfessionsBookFrame = true,
+    QuestLogFrame = true,
+    WorldMapFrame = true,
+    ProfessionsFrame = true,
+    TradeSkillFrame = true,
+    CraftFrame = true,
+    AuctionFrame = true,
+    AuctionHouseFrame = true,
+    MailFrame = true,
+    MerchantFrame = true,
+    BankFrame = true,
+    GossipFrame = true,
+    QuestFrame = true,
+    TradeFrame = true,
+    FriendsFrame = true,
+    PVEFrame = true,
+    PVPParentFrame = true,
+    PVPUIFrame = true,
+    LFGParentFrame = true,
+    AchievementFrame = true,
+    CollectionsJournal = true,
+    EncounterJournal = true,
+    CommunitiesFrame = true,
+    GuildFrame = true,
+    InspectFrame = true,
+    DressUpFrame = true,
+    MacroFrame = true,
+    HelpFrame = true,
+    CalendarFrame = true,
+    PetitionFrame = true,
+    TabardFrame = true,
+    TaxiFrame = true,
+    GameMenuFrame = true,
+    SettingsPanel = true,
+    InterfaceOptionsFrame = true,
+    VideoOptionsFrame = true,
+    AddonList = true,
+    StaticPopup1 = true,
+    StaticPopup2 = true,
+    StaticPopup3 = true,
+    StaticPopup4 = true,
+    DropDownList1 = true,
+    DropDownList2 = true,
+    NexusKitTrackerFrame = true,
+    NexusKitTodoFrame = true,
+    NexusKitDungeonFrame = true,
+    NexusKitProfFrame = true,
+    NexusKitSettingsFrame = true,
+    NexusKitWelcomeFrame = true,
+    NexusKitImporterFrame = true,
+}
+
+local function IsSiblingBagFrameName(wName)
+    return IsSafeStr(wName) and (wName == "ContainerFrameCombinedBags" or wName:match("^ContainerFrame%d+$") ~= nil)
+end
+
 local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCache)
     local cacheKey = parentWindow or targetStrata or "__root__"
     if blockingCache and blockingCache[cacheKey] then
@@ -1078,6 +1141,18 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
             return
         end
 
+        local wName = win.GetName and win:GetName()
+        local isWorldMap = (WorldMapFrame and win == WorldMapFrame) and true or false
+        local isUIPanel = (IsSafeStr(wName) and UIPanelWindows and UIPanelWindows[wName] ~= nil) and true or false
+        local isKnownPanel = isWorldMap
+            or (IsSafeStr(wName) and KNOWN_OCCLUDING_PANELS[wName] == true)
+            or IsSiblingBagFrameName(wName)
+            or (GameMenuFrame and win == GameMenuFrame)
+            or (SettingsPanel and win == SettingsPanel)
+        if not (isUIPanel or isKnownPanel) then
+            return
+        end
+
         local wStrata = (win.GetFrameStrata and win:GetFrameStrata()) or "MEDIUM"
         local wRank = STRATA_RANK[wStrata] or 3
         local wLvl = (win.GetFrameLevel and win:GetFrameLevel()) or 0
@@ -1086,27 +1161,11 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
             return
         end
 
-        local isWorldMap = (WorldMapFrame and win == WorldMapFrame) and true or false
         local isSpecialPanel = isWorldMap
             or (GameMenuFrame and win == GameMenuFrame)
             or (SettingsPanel and win == SettingsPanel)
             or (CinematicFrame and win == CinematicFrame)
             or (MovieFrame and win == MovieFrame)
-        local isMouse = (win.IsMouseEnabled and win:IsMouseEnabled()) and true or false
-        local isToplevel = (win.IsToplevel and win:IsToplevel()) and true or false
-        local wName = win.GetName and win:GetName()
-        local isUIPanel = (IsSafeStr(wName) and UIPanelWindows and UIPanelWindows[wName] ~= nil) and true or false
-        if not (isSpecialPanel or isMouse or isToplevel or isUIPanel) then
-            return
-        end
-
-        if not isWorldMap then
-            local nC = (win.GetNumChildren and win:GetNumChildren()) or 0
-            local nR = (win.GetNumRegions and win:GetNumRegions()) or 0
-            if (not IsSafeNum(nC) or nC == 0) and (not IsSafeNum(nR) or nR == 0) then
-                return
-            end
-        end
 
         local wl, wr, wt, wb = GetScaledRect(win)
         if not wl or (wr - wl) <= 4 or (wt - wb) <= 4 then
@@ -1125,6 +1184,7 @@ local function CollectBlockingWindowRects(parentWindow, targetStrata, blockingCa
             b = wb,
             rank = wRank,
             level = safeWLvl,
+            name = IsSafeStr(wName) and wName or "Panel",
         }
     end
 
@@ -3692,6 +3752,9 @@ local function UpdateBagLegend(blockingCache)
                 local legStrata = PickHigherStrata(winStrata, mfStrata)
                 local mfLvl = (mf.GetFrameLevel and mf:GetFrameLevel()) or (winLvl + 2)
                 if not IsSafeNum(mfLvl) then mfLvl = winLvl + 2 end
+                local bLvl = (borderFrame and not IsForbiddenObj(borderFrame) and borderFrame.GetFrameLevel and borderFrame:GetFrameLevel()) or 0
+                if not IsSafeNum(bLvl) then bLvl = 0 end
+                local legLvl = math.max(mfLvl, bLvl, winLvl + 2) + 5
                 local legW = f:GetWidth() or 120
                 local legH = f:GetHeight() or 16
                 local midY = (barB + barT) * 0.5
@@ -3706,7 +3769,7 @@ local function UpdateBagLegend(blockingCache)
                 end
                 f.hiddenByOcclusion = false
                 f:SetFrameStrata(legStrata)
-                f:SetFrameLevel(mfLvl + 5)
+                f:SetFrameLevel(legLvl)
                 f:ClearAllPoints()
                 f:SetPoint("LEFT", UIParent, "BOTTOMLEFT", barLeft, midY)
                 f:Show()
@@ -5435,10 +5498,28 @@ function FP:PrintReagentDiagnostics()
     end
 
     local bagUsed = 0
+    local bagOccluded = 0
     for _, ov in ipairs(bagOvPool) do
         if ov and ov:IsShown() then bagUsed = bagUsed + 1 end
+        if ov and ov.hiddenByOcclusion then bagOccluded = bagOccluded + 1 end
     end
-    p(string.format("  bagOverlays=%d hostShown=%s", bagUsed, tostring(bagOverlayHost:IsShown())))
+    p(string.format("  bagOverlays=%d occluded=%d hostShown=%s legendShown=%s legendOccluded=%s",
+        bagUsed, bagOccluded, tostring(bagOverlayHost:IsShown()),
+        tostring(bagLegend and bagLegend:IsShown() or false),
+        tostring(bagLegend and bagLegend.hiddenByOcclusion or false)))
+    if anyBag then
+        local dbgWin = IsRegionVisible(ContainerFrameCombinedBags) and ContainerFrameCombinedBags or _G["ContainerFrame1"]
+        if dbgWin and not IsForbiddenObj(dbgWin) then
+            local blk = CollectBlockingWindowRects(dbgWin, (dbgWin.GetFrameStrata and dbgWin:GetFrameStrata()) or "MEDIUM", {})
+            if #blk > 0 then
+                local names = {}
+                for _, b in ipairs(blk) do
+                    names[#names + 1] = string.format("%s(r%d/L%d)", tostring(b.name), b.rank or 0, b.level or 0)
+                end
+                p("  blockers=" .. table.concat(names, ", "))
+            end
+        end
+    end
 
     local profShown = ((ProfessionsFrame and not IsForbiddenObj(ProfessionsFrame) and ProfessionsFrame:IsShown())
         or (TradeSkillFrame and not IsForbiddenObj(TradeSkillFrame) and TradeSkillFrame:IsShown())) and true or false
