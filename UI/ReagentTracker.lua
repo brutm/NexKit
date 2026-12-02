@@ -2989,7 +2989,6 @@ ApplyBagLegendLayout = function(f, mode, availW)
         -- Measure total width with short labels first; drop text to swatch-only if gold bar space is tight
         local showText = true
         local spacing = 5
-        local closeW = 13
         local chipWidths = {}
         local totalW = 0
 
@@ -3005,11 +3004,10 @@ ApplyBagLegendLayout = function(f, mode, availW)
             chipWidths[idx] = cw
             totalW = totalW + cw + spacing
         end
-        totalW = totalW + closeW
 
         if availW and totalW > availW then
             showText = false
-            totalW = (#f.rows * 13) + closeW
+            totalW = (#f.rows * 13)
         end
 
         local x = 1
@@ -3027,10 +3025,7 @@ ApplyBagLegendLayout = function(f, mode, availW)
             end
         end
 
-        f.closeBtn:SetSize(11, 11)
-        f.closeBtn:ClearAllPoints()
-        f.closeBtn:SetPoint("LEFT", f, "LEFT", x, 0)
-        f:SetSize(math.max(80, x + 12), 16)
+        f:SetSize(math.max(66, x - (showText and spacing or 2) + 2), 16)
         return
     end
 
@@ -3052,10 +3047,6 @@ ApplyBagLegendLayout = function(f, mode, availW)
     f.titleFs:Show()
     f.titleFs:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
     f.titleFs:SetText("NexKit — " .. (L["BAG_LEGEND_TITLE"] or "Legend"))
-
-    f.closeBtn:SetSize(12, 12)
-    f.closeBtn:ClearAllPoints()
-    f.closeBtn:SetPoint("TOPRIGHT", -2, -2)
 
     local colW = math.floor((width - 10) / cols)
     for idx, row in ipairs(f.rows) do
@@ -3112,45 +3103,9 @@ local function EnsureBagLegendFrame()
     local tFont = title.GetFont and title:GetFont()
     if tFont then title:SetFont(tFont, 9) end
     title:SetPoint("TOPLEFT", 6, -3)
-    title:SetPoint("RIGHT", -18, 0)
+    title:SetPoint("RIGHT", -6, 0)
     title:SetJustifyH("LEFT")
     f.titleFs = title
-
-    local closeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
-    closeBtn:SetSize(12, 12)
-    closeBtn:SetPoint("TOPRIGHT", -2, -2)
-    closeBtn:SetBackdrop({
-        bgFile   = "Interface\\Buttons\\WHITE8x8",
-        edgeFile = "Interface\\Buttons\\WHITE8x8",
-        edgeSize = 1,
-    })
-    closeBtn:SetBackdropColor(0.16, 0.08, 0.10, 0.90)
-    closeBtn:SetBackdropBorderColor(0.65, 0.30, 0.35, 0.85)
-    local closeLbl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    local cFont = closeLbl.GetFont and closeLbl:GetFont()
-    if cFont then closeLbl:SetFont(cFont, 9) end
-    closeLbl:SetPoint("CENTER", 0, 0)
-    closeLbl:SetText("×")
-    closeLbl:SetTextColor(1.0, 0.72, 0.75, 1)
-    closeBtn:SetScript("OnEnter", function(self)
-        self:SetBackdropBorderColor(1.0, 0.45, 0.50, 1)
-        closeLbl:SetTextColor(1, 1, 1, 1)
-    end)
-    closeBtn:SetScript("OnLeave", function(self)
-        self:SetBackdropBorderColor(0.65, 0.30, 0.35, 0.85)
-        closeLbl:SetTextColor(1.0, 0.72, 0.75, 1)
-    end)
-    closeBtn:SetScript("OnClick", function()
-        if NexusKitDB and NexusKitDB.settings then
-            NexusKitDB.settings.showBagLegend = false
-        end
-        f:Hide()
-        if FP.Print then
-            local L = FP.L or {}
-            FP:Print(L["BAG_LEGEND_HIDDEN_MSG"] or "Bag legend hidden. Re-enable it in Settings or type |cff00ff96/nk legend|r.")
-        end
-    end)
-    f.closeBtn = closeBtn
 
     f.rows = {}
     for idx, spec in ipairs(BAG_LEGEND_ENTRIES) do
