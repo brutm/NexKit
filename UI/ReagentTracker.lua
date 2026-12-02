@@ -2669,7 +2669,34 @@ local recentState = {
     lastPickupMono = 0,
     lastLootEventAt = -999,
     lastEquipChangedAt = -999,
+    lootWindowOpen = false,
+    lootSessionCounter = 0,
+    activeLootSession = nil,
+    activeLootClosedAt = nil,
+    lastLootOpenedAt = -999,
+    lastBatchLootSession = nil,
 }
+
+local function BeginLootWindowSession(fromLootOpened)
+    local now = (GetTime and GetTime()) or 0
+    recentState.lastLootEventAt = now
+    local elapsedSinceOpen = now - (recentState.lastLootOpenedAt or -999)
+    if (fromLootOpened and (not recentState.lootWindowOpen or elapsedSinceOpen > 0.2))
+        or (not recentState.lootWindowOpen and elapsedSinceOpen > 0.25) then
+        recentState.lootSessionCounter = (recentState.lootSessionCounter or 0) + 1
+        recentState.activeLootSession = recentState.lootSessionCounter
+        recentState.lootWindowOpen = true
+        recentState.activeLootClosedAt = nil
+        recentState.lastLootOpenedAt = now
+    end
+end
+
+local function EndLootWindowSession()
+    local now = (GetTime and GetTime()) or 0
+    recentState.lastLootEventAt = now
+    recentState.lootWindowOpen = false
+    recentState.activeLootClosedAt = now
+end
 
 local function GetMaxContainerBagIndex()
     return math.max(
@@ -2736,24 +2763,6 @@ local function InitializeBagSnapshotBaseline()
     PruneRecentLootToSnapshot(snap)
 end
 
-local function MarkBagsViewedNow()
-    if not recentState.ready then return end
-    local db = EnsureCharTables()
-    if not db or type(db.recentLootSlots) ~= "table" then return end
-    if next(db.recentLootSlots) ~= nil then
-        db.recentLootMeta.bagsOpenedSinceLoot = true
-    end
-end
-
-local function MarkBagsClosedAfterView()
-    if not recentState.ready then return end
-    local db = EnsureCharTables()
-    if not db or type(db.recentLootSlots) ~= "table" then return end
-    if next(db.recentLootSlots) ~= nil and db.recentLootMeta.bagsOpenedSinceLoot then
-        db.recentLootMeta.bagsClosedAfterView = true
-    end
-end
-
 local function ProcessBagSnapshotDiff()
     local db = EnsureCharTables()
     if not db then return false end
@@ -2776,7 +2785,8 @@ local function ProcessBagSnapshotDiff()
     end
 
     -- Guard against unequipped items entering bags right on PLAYER_EQUIPMENT_CHANGED
-    local lootWindowOpen = LootFrame and not IsForbiddenObj(LootFrame) and LootFrame:IsShown()
+    local lootWindowOpen = recentState.lootWindowOpen
+        or (LootFrame and not IsForbiddenObj(LootFrame) and LootFrame:IsShown())
     local equipGuarded = (nowMono - (recentState.lastEquipChangedAt or -999)) <= 1.25
         and (nowMono - (recentState.lastLootEventAt or -999)) > 1.25
         and not lootWindowOpen
@@ -2819,20 +2829,21 @@ local function ProcessBagSnapshotDiff()
         end
     end
 
-    -- Start a clean new batch if previous batch was already viewed & closed (or idle timeout)
+    -- Every new pickup replaces the previous batch so ONLY the latest items stay highlighted
+    -- (merge only items arriving from the exact same loot window or simultaneous <=0.9s burst).
     local changed = false
     if hasNewGain then
-        local anyBagOpen = IsAnyBagFrameVisible() and true or false
-        local shouldResetBatch = (meta.bagsClosedAfterView == true)
-            or (meta.bagsOpenedSinceLoot == true and age > 8)
-            or (age > 120)
+        local currentSession = nil
+        if recentState.lootWindowOpen then
+            currentSession = recentState.activeLootSession
+        elseif recentState.activeLootSession and recentState.activeLootClosedAt and (nowMono - recentState.activeLootClosedAt) <= 0.45 then
+            currentSession = recentState.activeLootSession
+        end
 
-        if shouldResetBatch then
+        local sameLootSession = (currentSession ~= nil) and (recentState.lastBatchLootSession == currentSession)
+        local sameQuickBurst = (currentSession == nil) and (recentState.lastBatchLootSession == nil) and (age <= 0.9)
+        if not (sameLootSession or sameQuickBurst) then
             preserved = {}
-            meta.bagsOpenedSinceLoot = anyBagOpen
-            meta.bagsClosedAfterView = false
-        elseif anyBagOpen then
-            meta.bagsOpenedSinceLoot = true
         end
 
         for key, cur in pairs(newSnap.slots) do
@@ -2847,6 +2858,7 @@ local function ProcessBagSnapshotDiff()
 
         if changed then
             recentState.lastPickupMono = nowMono
+            recentState.lastBatchLootSession = currentSession
             meta.lastPickupEpoch = nowEpoch
         end
     end
@@ -2874,11 +2886,10 @@ function FP:ClearRecentLootHighlights()
         db.recentLootSlots = {}
         db.recentLootMeta = {
             lastPickupEpoch = 0,
-            bagsOpenedSinceLoot = false,
-            bagsClosedAfterView = false,
         }
     end
     recentState.lastPickupMono = 0
+    recentState.lastBatchLootSession = nil
     if IsAnyBagFrameVisible() and FP.RefreshBagOverlays then
         FP:RefreshBagOverlays()
     end
@@ -2892,8 +2903,6 @@ function FP:RefreshBagOverlays()
         end
         return
     end
-
-    MarkBagsViewedNow()
 
     local bagButtons = GetVisibleBagButtons()
     local used = 0
@@ -3896,10 +3905,8 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
 
     local anyBag = IsAnyBagFrameVisible()
     if not anyBag then
-        if self.wasAnyBagVisible or self.lastSig ~= "" then
-            self.wasAnyBagVisible = false
+        if self.lastSig ~= "" then
             self.lastSig = ""
-            MarkBagsClosedAfterView()
             bagOverlayHost:Hide()
             for _, ov in ipairs(bagOvPool) do
                 HideSlotOverlay(ov)
@@ -3907,8 +3914,6 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
         end
         return
     end
-    self.wasAnyBagVisible = true
-    MarkBagsViewedNow()
 
     local sig = GetOpenBagsSignature()
     local needRefresh = false
@@ -4084,15 +4089,6 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "BAG_OPEN" or event == "BAG_CLOSED" then
         EnsureHooks()
-        if event == "BAG_OPEN" then
-            MarkBagsViewedNow()
-        else
-            SafeAfter(0.05, function()
-                if not IsAnyBagFrameVisible() then
-                    MarkBagsClosedAfterView()
-                end
-            end)
-        end
         ScheduleBagShowRefreshes()
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         recentState.lastEquipChangedAt = (GetTime and GetTime()) or 0
@@ -4118,7 +4114,14 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
         profOverlayHost:Hide()
-    elseif event == "LOOT_OPENED" or event == "LOOT_READY" or event == "LOOT_SLOT_CHANGED" or event == "LOOT_SLOT_CLEARED" then
+    elseif event == "LOOT_OPENED" or event == "LOOT_READY" then
+        BeginLootWindowSession(event == "LOOT_OPENED")
+        EnsureHooks()
+        FP:RefreshLootOverlays()
+        if C_Timer and C_Timer.After then
+            C_Timer.After(0.03, function() FP:RefreshLootOverlays() end)
+        end
+    elseif event == "LOOT_SLOT_CHANGED" or event == "LOOT_SLOT_CLEARED" then
         recentState.lastLootEventAt = (GetTime and GetTime()) or 0
         EnsureHooks()
         FP:RefreshLootOverlays()
@@ -4126,7 +4129,7 @@ evFrame:SetScript("OnEvent", function(_, event, arg1)
             C_Timer.After(0.03, function() FP:RefreshLootOverlays() end)
         end
     elseif event == "LOOT_CLOSED" then
-        recentState.lastLootEventAt = (GetTime and GetTime()) or 0
+        EndLootWindowSession()
         FP:RefreshLootOverlays()
     elseif event == "MERCHANT_SHOW" then
         EnsureHooks()
