@@ -1688,6 +1688,7 @@ local SV_DEFAULTS = {
         rewardSpecByClass       = {},
         warnKeepQuestLoot       = true,
         highlightRecentLoot     = true,
+        showBagLegend           = true,
         syncDeprioritizeDungeons = true,
         syncPreferWatched       = true,
         syncSuggestTrainers     = true,
@@ -1890,6 +1891,14 @@ local function HandleSlashCommand(input)
             FP:ClearRecentLootHighlights()
         end
         FP:Print((FP.L and FP.L["RECENT_LOOT_CLEARED"]) or "Recent loot highlights cleared.")
+    elseif cmd == "legend" or cmd == "baglegend" or cmd == "legenda" then
+        if NexusKitDB and NexusKitDB.settings then
+            local nextState = not (NexusKitDB.settings.showBagLegend ~= false)
+            NexusKitDB.settings.showBagLegend = nextState
+            if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
+            local statusStr = nextState and "|cff00ff00ATTIVATA|r" or "|cffff0000DISATTIVATA|r"
+            FP:Print(((FP.L and FP.L["BAG_LEGEND_TITLE"]) or "Bag Legend") .. ": " .. statusStr)
+        end
     elseif cmd == "buffs" or cmd == "buff" then
         if FP.ToggleBuffAdvisor then
             FP:ToggleBuffAdvisor()

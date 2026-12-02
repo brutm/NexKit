@@ -1478,6 +1478,13 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
+            kind = "checkbox", key = "showBagLegend", default = true,
+            labelKey = "SETTING_BAG_LEGEND", tipKey = "SETTING_BAG_LEGEND_TIP", fallback = "Show bag color legend panel",
+            onChange = function()
+                if FP.RefreshReagentTrackerUI then FP:RefreshReagentTrackerUI() end
+            end,
+        },
+        {
             kind = "checkbox", key = "syncDeprioritizeDungeons", default = true,
             labelKey = "SETTING_SYNC_NO_DUNGEON", tipKey = "SETTING_SYNC_NO_DUNGEON_TIP", fallback = "Sync: Put dungeons at the end",
             onChange = function()

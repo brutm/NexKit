@@ -2,13 +2,15 @@
 -- Skill-up reagent cache + Loot / Profession Book / Bag highlighting & manual reagent tracking
 local addonName, FP = ...
 
-local ACCENT  = { r = 0, g = 1, b = 0.59 }
-local TRACKED = { r = 0.25, g = 0.90, b = 1.0 }
-local QUEST_KEEP = { r = 1.00, g = 0.68, b = 0.12 }
+local ACCENT      = { r = 0, g = 1, b = 0.59 }
+local TRACKED     = { r = 0.15, g = 0.91, b = 1.00 } -- Electric Cyan
+local QUEST_ITEM  = { r = 1.00, g = 0.82, b = 0.10 } -- Classic Quest Gold
+local QUEST_KEEP  = { r = 1.00, g = 0.32, b = 0.12 } -- Coral-Red (Keep / No Sell)
+local RECIPE_SKILL = { r = 0.12, g = 0.95, b = 0.45 } -- Vivid Emerald Green (Recipes / Skill-Up)
 local SKILL_COLORS = {
-    optimal = { r = 1.00, g = 0.55, b = 0.20 },
-    medium  = { r = 1.00, g = 0.85, b = 0.15 },
-    easy    = { r = 0.20, g = 0.95, b = 0.45 },
+    optimal = RECIPE_SKILL,
+    medium  = RECIPE_SKILL,
+    easy    = RECIPE_SKILL,
 }
 
 local DIFF_PRIORITY = { optimal = 3, medium = 2, easy = 1 }
@@ -38,7 +40,7 @@ local function IsTrackedHudEnabled()
     return GetSettings().profShowTrackedHud ~= false
 end
 
-local RECENT_LOOT = { r = 1.00, g = 0.89, b = 0.28, hex = "ffe44d" } -- Radiant Luminous Gold
+local RECENT_LOOT = { r = 1.00, g = 0.33, b = 0.85, hex = "ff54d9" } -- Radiant Neon Magenta (NEW)
 
 local function IsQuestKeepEnabled()
     return GetSettings().warnKeepQuestLoot ~= false
@@ -46,6 +48,10 @@ end
 
 local function IsRecentLootHighlightEnabled()
     return GetSettings().highlightRecentLoot ~= false
+end
+
+local function IsBagLegendEnabled()
+    return GetSettings().showBagLegend ~= false
 end
 
 local function IsBagTrackButtonsEnabled()
@@ -841,7 +847,7 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
         vBar:SetTexture("Interface\\Buttons\\WHITE8x8")
         vBar:SetSize(3, leg)
         vBar:SetPoint(pt, ov, pt, 0, 0)
-        vBar:SetVertexColor(1.0, 0.96, 0.62, 0.98)
+        vBar:SetVertexColor(1.0, 0.72, 0.94, 0.98)
         vBar.isHoriz = false
         vBar:Hide()
         corners[#corners + 1] = vBar
@@ -850,7 +856,7 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
 
     local rBadgeBg = ov:CreateTexture(nil, "OVERLAY", nil, 6)
     rBadgeBg:SetTexture("Interface\\Buttons\\WHITE8x8")
-    rBadgeBg:SetVertexColor(0.06, 0.04, 0.01, 0.90)
+    rBadgeBg:SetVertexColor(0.09, 0.02, 0.07, 0.92)
     rBadgeBg:Hide()
     ov.recentBadgeBg = rBadgeBg
 
@@ -859,7 +865,7 @@ local function CreateSlotOverlay(hostFrame, iconSize, showTrackBtn, showBadge)
     rBadge:SetFont(fontPath or "Fonts\\FRIZQT__.TTF", 8, "OUTLINE")
     rBadge:SetPoint("BOTTOMLEFT", ov, "BOTTOMLEFT", 4, 3)
     rBadge:SetText("NEW")
-    rBadge:SetTextColor(1.0, 0.96, 0.55, 1.0)
+    rBadge:SetTextColor(1.0, 0.76, 0.95, 1.0)
     if rBadge.SetDrawLayer then
         rBadge:SetDrawLayer("OVERLAY", 7)
     end
@@ -1102,7 +1108,7 @@ local function SyncOverlayToTarget(ov, hostFrame, targetRegion, parentWindow)
     return true
 end
 
-local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot)
+local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink, showBtn, isRecentLoot, preKeepInfo)
     if not ov then return end
     ov.itemID = IsSafeNum(itemID) and itemID or nil
     ov.itemName = IsSafeStr(itemName) and itemName or nil
@@ -1110,7 +1116,9 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     ov.itemLink = IsSafeStr(itemLink) and itemLink or nil
 
     local isTracked = FP:IsReagentTracked(ov.itemID, ov.itemName)
-    local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(ov.itemID, ov.itemName) or nil
+    local keepInfo = preKeepInfo
+        or ((IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(ov.itemID, ov.itemName) or nil)
+        or (FP.GetItemQuestInfo and FP:GetItemQuestInfo(ov.itemID, ov.itemName, { itemLink = ov.itemLink, includeVendorKeep = false }) or nil)
     local skillInfo = IsHighlightEnabled() and FP:GetSkillUpReagentInfo(ov.itemID, ov.itemName) or nil
     local recent = (isRecentLoot == true)
     ov.isTracked = isTracked
@@ -1120,7 +1128,7 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     ov.hasPrimarySemantic = (isTracked or keepInfo or skillInfo) and true or false
 
     -- Text badges ("SKILL", "TRACK", "QUEST") are permanently hidden per user request;
-    -- hints are delivered via clean tooltip when hovering the slot/button.
+    -- only the compact "NEW" tag is rendered for latest-pickup items.
     if ov.badge then ov.badge:Hide() end
     if ov.badgeBg then ov.badgeBg:Hide() end
 
@@ -1135,16 +1143,17 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
         ov.shouldShowOv = true
         ov:Show()
     elseif keepInfo then
-        ov:SetBackdropBorderColor(QUEST_KEEP.r, QUEST_KEEP.g, QUEST_KEEP.b, 0.96)
-        ov.glow:SetVertexColor(QUEST_KEEP.r, QUEST_KEEP.g, QUEST_KEEP.b, 0.82)
+        local qCol = (keepInfo.isQuestTagged or keepInfo.hasActiveMatch) and QUEST_ITEM or QUEST_KEEP
+        ov:SetBackdropBorderColor(qCol.r, qCol.g, qCol.b, 0.96)
+        ov.glow:SetVertexColor(qCol.r, qCol.g, qCol.b, 0.84)
         ov.glow:SetAlpha(1)
         ov.glow:Show()
         ov.shouldShowOv = true
         ov:Show()
     elseif skillInfo then
-        local col = SKILL_COLORS[skillInfo.bestDiff] or ACCENT
+        local col = SKILL_COLORS[skillInfo.bestDiff] or RECIPE_SKILL
         ov:SetBackdropBorderColor(col.r, col.g, col.b, 0.95)
-        ov.glow:SetVertexColor(col.r, col.g, col.b, 0.80)
+        ov.glow:SetVertexColor(col.r, col.g, col.b, 0.82)
         ov.glow:SetAlpha(1)
         ov.glow:Show()
         ov.shouldShowOv = true
@@ -1166,7 +1175,7 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
     if recent and ov.shouldShowOv then
         if ov.recentWash then
             ov.recentWash:SetVertexColor(RECENT_LOOT.r, RECENT_LOOT.g, RECENT_LOOT.b, 1.0)
-            ov.recentWash:SetAlpha(0.26)
+            ov.recentWash:SetAlpha(0.24)
             ov.recentWash:Show()
         end
         if ov.recentOuterGlow then
@@ -1176,10 +1185,10 @@ local function ApplyReagentOverlayState(ov, itemID, itemName, itemIcon, itemLink
         end
         if ov.recentBadgeBg then ov.recentBadgeBg:Show() end
         if ov.recentBadge then
-            ov.recentBadge:SetTextColor(1.0, 0.96, 0.55, 1.0)
+            ov.recentBadge:SetTextColor(1.0, 0.76, 0.95, 1.0)
             ov.recentBadge:Show()
         end
-        SetRecentCornerVisual(ov, true, 1.0, 0.96, 0.62, 0.98)
+        SetRecentCornerVisual(ov, true, 1.0, 0.72, 0.94, 0.98)
     else
         if ov.recentWash then ov.recentWash:Hide() end
         if ov.recentOuterGlow then ov.recentOuterGlow:Hide() end
@@ -1236,17 +1245,17 @@ local function CreateOverlayHost(name, poolTbl, onVisibleTick)
                                 pulseWave = 0.5 + 0.5 * math.sin(((GetTime and GetTime()) or 0) * 5.2)
                             end
                             if ov.recentWash then
-                                ov.recentWash:SetAlpha(0.14 + 0.24 * pulseWave)
+                                ov.recentWash:SetAlpha(0.14 + 0.22 * pulseWave)
                             end
                             if ov.recentOuterGlow then
                                 ov.recentOuterGlow:SetAlpha(0.45 + 0.50 * pulseWave)
                             end
                             if ov.recentBadge then
-                                ov.recentBadge:SetTextColor(1.0, 0.90 + 0.09 * pulseWave, 0.42 + 0.48 * pulseWave, 1.0)
+                                ov.recentBadge:SetTextColor(1.0, 0.72 + 0.25 * pulseWave, 0.94 + 0.06 * pulseWave, 1.0)
                             end
-                            SetRecentCornerVisual(ov, true, 1.0, 0.92 + 0.06 * pulseWave, 0.45 + 0.35 * pulseWave, 0.84 + 0.16 * pulseWave)
+                            SetRecentCornerVisual(ov, true, 1.0, 0.56 + 0.34 * pulseWave, 0.90 + 0.10 * pulseWave, 0.84 + 0.16 * pulseWave)
                             if not ov.hasPrimarySemantic then
-                                ov:SetBackdropBorderColor(1.0, 0.85 + 0.13 * pulseWave, 0.22 + 0.52 * pulseWave, 1.0)
+                                ov:SetBackdropBorderColor(1.0, 0.32 + 0.34 * pulseWave, 0.82 + 0.16 * pulseWave, 1.0)
                                 if ov.glow then
                                     ov.glow:SetAlpha(0.60 + 0.40 * pulseWave)
                                 end
@@ -2928,18 +2937,231 @@ function FP:ClearRecentLootHighlights()
     end
 end
 
+-------------------------------------------------------------------------------
+-- 2c. Collapsible Bag Color Legend (docked next to open bag frames)
+-------------------------------------------------------------------------------
+local BAG_LEGEND_ENTRIES = {
+    { color = RECENT_LOOT,  badgeText = "N", labelKey = "BAG_LEGEND_RECENT",  tipKey = "BAG_LEGEND_RECENT_TIP",  fallback = "Latest pickup (NEW)",      fallbackTip = "Items collected in your most recent pickup batch." },
+    { color = RECIPE_SKILL,                  labelKey = "BAG_LEGEND_RECIPE",  tipKey = "BAG_LEGEND_RECIPE_TIP",  fallback = "Recipe / Skill-Up",        fallbackTip = "Profession reagents that craft skill-up recipes." },
+    { color = QUEST_ITEM,                    labelKey = "BAG_LEGEND_QUEST",   tipKey = "BAG_LEGEND_QUEST_TIP",   fallback = "Quest Item (Active)",      fallbackTip = "Quest items, quest starters, or items needed for active quests." },
+    { color = QUEST_KEEP,                    labelKey = "BAG_LEGEND_KEEP",    tipKey = "BAG_LEGEND_KEEP_TIP",    fallback = "Keep for Quest (No Sell)", fallbackTip = "Vendible items needed for zone or upcoming quests — do not sell!" },
+    { color = TRACKED,                       labelKey = "BAG_LEGEND_TRACKED", tipKey = "BAG_LEGEND_TRACKED_TIP", fallback = "Tracked Reagent [+]",      fallbackTip = "Reagents manually tracked with [+] / Alt+Click." },
+}
+
+local bagLegend = nil
+
+local function EnsureBagLegendFrame()
+    if bagLegend then return bagLegend end
+
+    local f = CreateFrame("Frame", "NexusKitBagLegend", UIParent, "BackdropTemplate")
+    local rowH = 18
+    local headerH = 22
+    local width = 178
+    local height = headerH + 6 + (#BAG_LEGEND_ENTRIES * rowH)
+    f:SetSize(width, height)
+    f:SetFrameStrata("HIGH")
+    f:SetFrameLevel(75)
+    f:SetClampedToScreen(true)
+    if f.SetDontSavePosition then f:SetDontSavePosition(true) end
+    f:EnableMouse(true)
+    f:SetBackdrop({
+        bgFile   = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Buttons\\WHITE8x8",
+        edgeSize = 1,
+        insets   = { left = 1, right = 1, top = 1, bottom = 1 },
+    })
+    f:SetBackdropColor(0.05, 0.07, 0.10, 0.93)
+    f:SetBackdropBorderColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.72)
+
+    f.headerBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
+    f.headerBg:SetPoint("TOPLEFT", 1, -1)
+    f.headerBg:SetPoint("TOPRIGHT", -1, -1)
+    f.headerBg:SetHeight(headerH)
+    f.headerBg:SetColorTexture(ACCENT.r * 0.16, ACCENT.g * 0.22, ACCENT.b * 0.22, 0.65)
+
+    f.divider = f:CreateTexture(nil, "ARTWORK")
+    f.divider:SetPoint("TOPLEFT", 1, -(headerH + 1))
+    f.divider:SetPoint("TOPRIGHT", -1, -(headerH + 1))
+    f.divider:SetHeight(1)
+    f.divider:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("TOPLEFT", 8, -5)
+    title:SetPoint("RIGHT", -24, 0)
+    title:SetJustifyH("LEFT")
+    title:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
+    f.titleFs = title
+
+    local closeBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+    closeBtn:SetSize(16, 16)
+    closeBtn:SetPoint("TOPRIGHT", -4, -3)
+    closeBtn:SetBackdrop({
+        bgFile   = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Buttons\\WHITE8x8",
+        edgeSize = 1,
+    })
+    closeBtn:SetBackdropColor(0.16, 0.08, 0.10, 0.90)
+    closeBtn:SetBackdropBorderColor(0.65, 0.30, 0.35, 0.85)
+    local closeLbl = closeBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    closeLbl:SetPoint("CENTER", 0, 0)
+    closeLbl:SetText("×")
+    closeLbl:SetTextColor(1.0, 0.72, 0.75, 1)
+    closeBtn:SetScript("OnEnter", function(self)
+        self:SetBackdropBorderColor(1.0, 0.45, 0.50, 1)
+        closeLbl:SetTextColor(1, 1, 1, 1)
+    end)
+    closeBtn:SetScript("OnLeave", function(self)
+        self:SetBackdropBorderColor(0.65, 0.30, 0.35, 0.85)
+        closeLbl:SetTextColor(1.0, 0.72, 0.75, 1)
+    end)
+    closeBtn:SetScript("OnClick", function()
+        if NexusKitDB and NexusKitDB.settings then
+            NexusKitDB.settings.showBagLegend = false
+        end
+        f:Hide()
+        if FP.Print then
+            local L = FP.L or {}
+            FP:Print(L["BAG_LEGEND_HIDDEN_MSG"] or "Bag legend hidden. Re-enable it in Settings or type |cff00ff96/nk legend|r.")
+        end
+    end)
+
+    f.rows = {}
+    for idx, spec in ipairs(BAG_LEGEND_ENTRIES) do
+        local row = CreateFrame("Frame", nil, f)
+        row:SetPoint("TOPLEFT", 6, -(headerH + 4 + (idx - 1) * rowH))
+        row:SetPoint("TOPRIGHT", -6, -(headerH + 4 + (idx - 1) * rowH))
+        row:SetHeight(rowH)
+        row:EnableMouse(true)
+
+        local sw = CreateFrame("Frame", nil, row, "BackdropTemplate")
+        sw:SetSize(12, 12)
+        sw:SetPoint("LEFT", 2, 0)
+        sw:SetBackdrop({
+            bgFile   = "Interface\\Buttons\\WHITE8x8",
+            edgeFile = "Interface\\Buttons\\WHITE8x8",
+            edgeSize = 1.5,
+            insets   = { left = 1, right = 1, top = 1, bottom = 1 },
+        })
+        sw:SetBackdropColor(spec.color.r * 0.25, spec.color.g * 0.25, spec.color.b * 0.25, 0.92)
+        sw:SetBackdropBorderColor(spec.color.r, spec.color.g, spec.color.b, 1.0)
+
+        if spec.badgeText then
+            local bTxt = sw:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            local fpPath = bTxt.GetFont and bTxt:GetFont()
+            bTxt:SetFont(fpPath or "Fonts\\FRIZQT__.TTF", 7, "OUTLINE")
+            bTxt:SetPoint("CENTER", 0, 0)
+            bTxt:SetText(spec.badgeText)
+            bTxt:SetTextColor(1.0, 0.82, 0.96, 1)
+        end
+
+        local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local lFont = lbl.GetFont and lbl:GetFont()
+        if lFont then lbl:SetFont(lFont, 10) end
+        lbl:SetPoint("LEFT", sw, "RIGHT", 6, 0)
+        lbl:SetPoint("RIGHT", -2, 0)
+        lbl:SetJustifyH("LEFT")
+        lbl:SetWordWrap(false)
+        lbl:SetTextColor(0.95, 0.96, 0.98, 1)
+
+        row.spec = spec
+        row.lbl = lbl
+        row:SetScript("OnEnter", function(self)
+            if not GameTooltip or (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then return end
+            local L = FP.L or {}
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:SetText(L[self.spec.labelKey] or self.spec.fallback, self.spec.color.r, self.spec.color.g, self.spec.color.b)
+            GameTooltip:AddLine(L[self.spec.tipKey] or self.spec.fallbackTip, 0.92, 0.94, 0.96, true)
+            GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", function()
+            if GameTooltip and not (GameTooltip.IsForbidden and GameTooltip:IsForbidden()) then
+                GameTooltip:Hide()
+            end
+        end)
+        f.rows[idx] = row
+    end
+
+    f:Hide()
+    bagLegend = f
+    return f
+end
+
+local function UpdateBagLegend()
+    if not IsAnyBagFrameVisible() or not IsBagLegendEnabled() then
+        if bagLegend then bagLegend:Hide() end
+        return
+    end
+
+    local f = EnsureBagLegendFrame()
+    local L = FP.L or {}
+    if FP.SyncAccentTable then FP:SyncAccentTable(ACCENT) end
+    f:SetBackdropBorderColor(ACCENT.r, ACCENT.g, ACCENT.b, 0.72)
+    f.headerBg:SetColorTexture(ACCENT.r * 0.16, ACCENT.g * 0.22, ACCENT.b * 0.22, 0.65)
+    f.divider:SetColorTexture(ACCENT.r, ACCENT.g, ACCENT.b, 0.45)
+    f.titleFs:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
+    f.titleFs:SetText("NexKit — " .. (L["BAG_LEGEND_TITLE"] or "Bag Legend"))
+
+    for _, row in ipairs(f.rows) do
+        row.lbl:SetText(L[row.spec.labelKey] or row.spec.fallback)
+    end
+
+    local uiScale = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+    if uiScale <= 0 then uiScale = 1 end
+    local minLeft, maxRight, topY, maxStrata
+    ForEachVisibleBagFrame(function(win)
+        local eff = (win.GetEffectiveScale and win:GetEffectiveScale()) or uiScale
+        local ratio = eff / uiScale
+        local l = win.GetLeft and win:GetLeft()
+        local r = win.GetRight and win:GetRight()
+        local t = win.GetTop and win:GetTop()
+        if IsSafeNum(l) and IsSafeNum(r) and IsSafeNum(t) then
+            local sl, sr, st = l * ratio, r * ratio, t * ratio
+            if not minLeft or sl < minLeft then minLeft = sl end
+            if not maxRight or sr > maxRight then maxRight = sr end
+            if not topY or st > topY then topY = st end
+            local stStr = win.GetFrameStrata and win:GetFrameStrata()
+            if stStr then maxStrata = PickHigherStrata(maxStrata, stStr) end
+        end
+    end)
+
+    if not minLeft or not topY then
+        f:Hide()
+        return
+    end
+
+    local strata = PickHigherStrata("HIGH", maxStrata)
+    f:SetFrameStrata(strata)
+    f:SetFrameLevel(75)
+
+    local legW = f:GetWidth() or 178
+    local legH = f:GetHeight() or 118
+    local uiW = (UIParent and UIParent.GetWidth and UIParent:GetWidth()) or 1024
+    local uiH = (UIParent and UIParent.GetHeight and UIParent:GetHeight()) or 768
+    local anchorY = math.max(legH + 8, math.min(uiH - 8, topY))
+
+    f:ClearAllPoints()
+    if minLeft >= (legW + 14) then
+        f:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", minLeft - 8, anchorY)
+    else
+        f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", math.min(uiW - legW - 8, maxRight + 8), anchorY)
+    end
+    f:Show()
+end
+
 function FP:RefreshBagOverlays()
     if not IsAnyBagFrameVisible() then
         bagOverlayHost:Hide()
         for _, ov in ipairs(bagOvPool) do
             HideSlotOverlay(ov)
         end
+        UpdateBagLegend()
         return
     end
 
     local bagButtons = GetVisibleBagButtons()
     local used = 0
     local recentEnabled = IsRecentLootHighlightEnabled()
+    local keepEnabled = IsQuestKeepEnabled()
 
     for _, entry in ipairs(bagButtons) do
         local itemBtn = entry.btn
@@ -2977,7 +3199,12 @@ function FP:RefreshBagOverlays()
             end
 
             local isTracked = FP:IsReagentTracked(itemID, name)
-            local keepInfo = (IsQuestKeepEnabled() and FP.GetQuestKeepInfo) and FP:GetQuestKeepInfo(itemID, name, bag, slot) or nil
+            local keepInfo
+            if keepEnabled and FP.GetQuestKeepInfo then
+                keepInfo = FP:GetQuestKeepInfo(itemID, name, bag, slot)
+            elseif FP.GetItemQuestInfo then
+                keepInfo = FP:GetItemQuestInfo(itemID, name, { bag = bag, slot = slot, itemLink = link, includeVendorKeep = false })
+            end
             local isKeep = (keepInfo ~= nil)
             local isSkill = IsHighlightEnabled() and (FP:GetSkillUpReagentInfo(itemID, name) ~= nil)
             local isTrackable = IsBagTrackableReagent(itemID, link, name, isTracked, isKeep, isSkill, quality)
@@ -3001,7 +3228,7 @@ function FP:RefreshBagOverlays()
 
                 local okSync = SyncOverlayToTarget(ov, bagOverlayHost, itemBtn, win)
                 if okSync then
-                    ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn, isRecentLoot)
+                    ApplyReagentOverlayState(ov, itemID, name, icon, link, showBtn, isRecentLoot, keepInfo)
                 else
                     HideSlotOverlay(ov)
                     used = used - 1
@@ -3019,6 +3246,7 @@ function FP:RefreshBagOverlays()
     else
         bagOverlayHost:Hide()
     end
+    UpdateBagLegend()
 end
 
 -------------------------------------------------------------------------------
@@ -3106,8 +3334,8 @@ local function AppendReagentTooltipLines(tooltip, itemID, itemName, bag, slot, l
     if not tooltip or not (IsSafeNum(itemID) or IsSafeStr(itemName)) then return end
     local L = FP.L or {}
     if IsRecentLootHighlightEnabled() and IsSafeNum(bag) and IsSafeNum(slot) and FP:IsBagSlotRecentLoot(bag, slot, itemID) then
-        tooltip:AddLine(L["RECENT_LOOT_TIP"] or "|cffffe44d[NexKit Recent Loot]|r Collected in latest pickup",
-            1.0, 0.90, 0.30, true)
+        tooltip:AddLine(L["RECENT_LOOT_TIP"] or "|cffff54d9[NexKit NEW]|r Collected in latest pickup",
+            1.0, 0.50, 0.88, true)
     end
     local hintTagged = TooltipHasQuestTag(tooltip)
     local questInfo
@@ -3945,6 +4173,9 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
                 HideSlotOverlay(ov)
             end
         end
+        if bagLegend and bagLegend:IsShown() then
+            bagLegend:Hide()
+        end
         return
     end
 
@@ -3956,6 +4187,9 @@ bagWatchFrame:SetScript("OnUpdate", function(self, elapsed)
         needRefresh = true
     else
         -- Bags remain open with same signature: verify overlays haven't been cleared/hidden
+        if IsBagLegendEnabled() and (not bagLegend or not bagLegend:IsShown()) then
+            UpdateBagLegend()
+        end
         if not bagOverlayHost:IsShown() then
             needRefresh = true
         else
