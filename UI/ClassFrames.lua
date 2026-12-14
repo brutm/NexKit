@@ -22,6 +22,14 @@ local DISPEL_COLORS = {
     ["none"]    = { r = 0.8, g = 0.0, b = 0.0 },
 }
 
+local function IsSecretVal(v)
+    return v ~= nil and (((issecretvalue and issecretvalue(v)) or (issecret and issecret(v))) == true)
+end
+
+local function IsAccessibleVal(v)
+    return v ~= nil and not IsSecretVal(v)
+end
+
 local function IsForbiddenObj(obj)
     local t = type(obj)
     if t ~= "table" and t ~= "userdata" then return true end
@@ -1041,14 +1049,6 @@ local IMPORTANT_COMBAT_IDS = {
     [34477] = { prio = 72,  cat = "COMBAT" },    -- Misdirection
     [57934] = { prio = 72,  cat = "COMBAT" },    -- Tricks of the Trade
 }
-
-local function IsSecretVal(v)
-    return v ~= nil and (((issecretvalue and issecretvalue(v)) or (issecret and issecret(v))) == true)
-end
-
-local function IsAccessibleVal(v)
-    return v ~= nil and not IsSecretVal(v)
-end
 
 local function SafeSetAuraTexture(tex, rawIcon, fallbackIcon)
     if not tex then return end
