@@ -3238,6 +3238,24 @@ local function SyncBlizzardRaidVisibility(wantReplace)
     end
 end
 
+local GRID_POS_PRESETS = {
+    { key = "LEFT",        labelKey = "GRID_POS_LEFT",        fallback = "Left (Default)",      point = "LEFT",       relPoint = "LEFT",       x = 30,   y = 40   },
+    { key = "TOPLEFT",     labelKey = "GRID_POS_TOPLEFT",     fallback = "Top Left",            point = "TOPLEFT",    relPoint = "TOPLEFT",    x = 24,   y = -120 },
+    { key = "BOTTOMLEFT",  labelKey = "GRID_POS_BOTTOMLEFT",  fallback = "Bottom Left",         point = "BOTTOMLEFT", relPoint = "BOTTOMLEFT", x = 24,   y = 180  },
+    { key = "CENTER_LEFT", labelKey = "GRID_POS_CENTER_LEFT", fallback = "Center Left",         point = "CENTER",     relPoint = "CENTER",     x = -260, y = 0    },
+    { key = "RIGHT",       labelKey = "GRID_POS_RIGHT",       fallback = "Right",               point = "RIGHT",      relPoint = "RIGHT",      x = -160, y = 40   },
+    { key = "CUSTOM",      labelKey = "GRID_POS_CUSTOM",      fallback = "Custom (Drag / X-Y)" },
+}
+FP.GRID_POS_PRESETS = GRID_POS_PRESETS
+
+local function FindGridPosPreset(key)
+    for _, opt in ipairs(GRID_POS_PRESETS) do
+        if opt.key == key then return opt end
+    end
+    return GRID_POS_PRESETS[1]
+end
+
+local gridPreviewUntil = 0
 local gridMembers = {}
 local raidMembers = {}
 local playerRaidBtn = nil
@@ -3251,7 +3269,7 @@ gridContainer:Hide()
 -- Unprotected mover overlay (parented to UIParent with ZERO SecureUnitButtonTemplate children)
 -- so dragging NEVER calls StartMoving/StopMovingOrSizing on NexusKitPartyGrid itself.
 local gridMover = CreateFrame("Frame", "NKPartyGridMover", UIParent, "BackdropTemplate")
-gridMover:SetSize(114, 44)
+gridMover:SetSize(114, 140)
 gridMover:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", 0, 0)
 gridMover:SetFrameStrata("DIALOG")
 gridMover:SetFrameLevel(40)
@@ -3263,17 +3281,70 @@ gridMover:SetBackdrop({
     edgeFile = "Interface\\Buttons\\WHITE8x8",
     edgeSize = 1.5,
 })
-gridMover:SetBackdropColor(0.0, 0.85, 0.55, 0.14)
-gridMover:SetBackdropBorderColor(0.0, 0.90, 0.58, 0.92)
+gridMover:SetBackdropColor(0.0, 0.85, 0.55, 0.20)
+gridMover:SetBackdropBorderColor(0.0, 0.95, 0.62, 0.95)
 gridMover:Hide()
+
+local gridMoverLabel = gridMover:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+gridMoverLabel:SetPoint("CENTER", gridMover, "CENTER", 0, 0)
+gridMoverLabel:SetJustifyH("CENTER")
+gridMoverLabel:SetShadowOffset(1, -1)
+gridMover.label = gridMoverLabel
+
+local function SyncGridPercentFromContainer()
+    local left, top = gridContainer:GetLeft(), gridContainer:GetTop()
+    if not left or not top then return end
+    local uiW = (UIParent and UIParent:GetWidth()) or 1920
+    local uiH = (UIParent and UIParent:GetHeight()) or 1080
+    if uiW <= 0 or uiH <= 0 then return end
+    local scale = gridContainer:GetScale() or 1.0
+    local absLeft = left * scale
+    local absTop = top * scale
+    local s = GetSettings()
+    s.gridPartyPosX = math.max(0, math.min(92, math.floor((absLeft / uiW) * 100 + 0.5)))
+    s.gridPartyPosY = math.max(8, math.min(95, math.floor((absTop / uiH) * 100 + 0.5)))
+end
 
 local function SyncGridMoverToContainer()
     if InCombatLockdown and InCombatLockdown() then return end
     if gridMover.nkDragging then return end
     gridMover:ClearAllPoints()
-    gridMover:SetSize(gridContainer:GetWidth() or 114, gridContainer:GetHeight() or 44)
+    local cw = gridContainer:GetWidth() or 114
+    local ch = gridContainer:GetHeight() or 44
+    gridMover:SetSize(math.max(114, cw), math.max(140, ch))
     gridMover:SetScale(gridContainer:GetScale() or 1.0)
     gridMover:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", 0, 0)
+    if gridMover.label then
+        gridMover.label:SetText((FP.L and FP.L["GRID_MOVER_LABEL"]) or "|cff00ff96Griglia NexKit|r\n|cffffffffTrascina ovunque|r")
+    end
+end
+
+local function ApplyGridContainerPosition()
+    if InCombatLockdown and InCombatLockdown() then return end
+    local s = GetSettings()
+    local scale = s.gridPartyScale or 1.0
+    gridContainer:SetScale(scale)
+    gridContainer:ClearAllPoints()
+    if type(s.gridPartyPos) == "table" and s.gridPartyPos.point then
+        local px = s.gridPartyPos.x or 30
+        local py = s.gridPartyPos.y or 40
+        if s.gridPartyPos.unscaled then
+            px = px / scale
+            py = py / scale
+        end
+        gridContainer:SetPoint(s.gridPartyPos.point, UIParent, s.gridPartyPos.relPoint or "BOTTOMLEFT", px, py)
+    else
+        local preset = FindGridPosPreset(s.gridPartyPosPreset or "LEFT")
+        if preset.key == "CUSTOM" then preset = GRID_POS_PRESETS[1] end
+        gridContainer:SetPoint(preset.point, UIParent, preset.relPoint, preset.x, preset.y)
+    end
+    gridContainer.posLoaded = true
+    if (s.gridPartyPosPreset or "LEFT") ~= "CUSTOM" or s.gridPartyPosX == nil or s.gridPartyPosY == nil then
+        SyncGridPercentFromContainer()
+    end
+    if not gridMover.nkDragging and gridMover:IsShown() then
+        SyncGridMoverToContainer()
+    end
 end
 
 local function CommitGridMoverPosition()
@@ -3286,11 +3357,19 @@ local function CommitGridMoverPosition()
     local left, top = gridMover:GetLeft(), gridMover:GetTop()
     if left and top then
         local s = GetSettings()
-        s.gridPartyPos = { point = "TOPLEFT", relPoint = "BOTTOMLEFT", x = left, y = top }
-        gridContainer.posLoaded = true
-        gridContainer:ClearAllPoints()
-        gridContainer:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+        local scale = gridMover:GetScale() or 1.0
+        s.gridPartyPosPreset = "CUSTOM"
+        s.gridPartyPos = {
+            point = "TOPLEFT",
+            relPoint = "BOTTOMLEFT",
+            x = left * scale,
+            y = top * scale,
+            unscaled = true,
+        }
+        ApplyGridContainerPosition()
+        SyncGridPercentFromContainer()
         SyncGridMoverToContainer()
+        if FP.RefreshSettingsUI then FP:RefreshSettingsUI() end
     end
 end
 
@@ -3316,6 +3395,14 @@ gridMover:SetScript("OnMouseDown", function(self, button)
         if l and t then
             gridContainer:ClearAllPoints()
             gridContainer:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, t)
+            if mv.label then
+                local uiW = (UIParent and UIParent:GetWidth()) or 1920
+                local uiH = (UIParent and UIParent:GetHeight()) or 1080
+                local mScale = mv:GetScale() or 1.0
+                local xP = math.max(0, math.min(92, math.floor(((l * mScale) / uiW) * 100 + 0.5)))
+                local yP = math.max(8, math.min(95, math.floor(((t * mScale) / uiH) * 100 + 0.5)))
+                mv.label:SetText(string.format("|cff00ff96Griglia NexKit|r\n|cffffffff%d%%  /  %d%%|r", xP, yP))
+            end
         end
     end)
 end)
@@ -4292,7 +4379,14 @@ end
 local function UpdatePartyGrid()
     local inCombat = InCombatLockdown and InCombatLockdown()
     local inRaidOrBG = IsInRaidOrBattleground()
-    if not IsGridPartyEnabled() then
+    local s = GetSettings()
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    local isLocked = (s.gridPartyLocked ~= false)
+    local unlocked = (not isLocked)
+    local inPosPreview = unlocked or (gridPreviewUntil > now)
+    local gridFeatureEnabled = IsClassFeaturesEnabled() and (s.useGridPartyFrames ~= false or s.useGridRaidFrames == true)
+
+    if not IsGridPartyEnabled() and not (gridFeatureEnabled and inPosPreview and not inCombat) then
         SyncGridVisibilityDrivers("none", false)
         SyncBlizzardRaidVisibility(false)
         if gridContainer:IsShown() then
@@ -4308,23 +4402,38 @@ local function UpdatePartyGrid()
         or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
         or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
 
-    local s = GetSettings()
     local showSolo = s.gridPartyShowSolo == true
-    local isLocked = (s.gridPartyLocked ~= false)
-    if s.gridPartyPos and not gridContainer.posLoaded and not inCombat then
-        gridContainer.posLoaded = true
-        gridContainer:ClearAllPoints()
-        gridContainer:SetPoint(s.gridPartyPos.point, UIParent, s.gridPartyPos.relPoint, s.gridPartyPos.x, s.gridPartyPos.y)
+    if not gridContainer.posLoaded and not inCombat then
+        ApplyGridContainerPosition()
     end
 
-    if not inGrp and (inRaidOrBG or not showSolo) then
+    if not inGrp and (inRaidOrBG or not showSolo) and not inPosPreview then
         SyncGridVisibilityDrivers("none", false)
         SyncBlizzardRaidVisibility(false)
         if gridContainer:IsShown() then
             if not inCombat then gridContainer:Hide() else pendingCombatGridSync = true end
         end
-        if not inCombat and gridMover then
-            if isLocked or inRaidOrBG then
+        if not inCombat and gridMover and gridMover:IsShown() then
+            gridMover:Hide()
+        end
+        return
+    end
+
+    if not inCombat then
+        gridContainer:Show()
+        local scale = s.gridPartyScale or 1.0
+        if math.abs((gridContainer:GetScale() or 1.0) - scale) > 0.005 then
+            ApplyGridContainerPosition()
+        end
+    elseif not gridContainer:IsShown() then
+        pendingCombatGridSync = true
+    end
+
+    local useRaidGrid = inRaidOrBG and IsInRaidGroupNow() and IsGridPartyEnabled()
+    if useRaidGrid then
+        LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
+        if not inCombat then
+            if isLocked then
                 gridMover:Hide()
             else
                 SyncGridMoverToContainer()
@@ -4334,28 +4443,8 @@ local function UpdatePartyGrid()
         return
     end
 
-    if not inCombat then
-        gridContainer:Show()
-        local scale = s.gridPartyScale or 1.0
-        gridContainer:SetScale(scale)
-
-        if isLocked then
-            gridMover:Hide()
-        else
-            SyncGridMoverToContainer()
-            gridMover:Show()
-        end
-    elseif not gridContainer:IsShown() then
-        pendingCombatGridSync = true
-    end
-
-    local useRaidGrid = inRaidOrBG and IsInRaidGroupNow()
-    if useRaidGrid then
-        LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
-        return
-    end
-
-    SyncGridVisibilityDrivers("party", showSolo)
+    local effectiveSolo = showSolo or inPosPreview
+    SyncGridVisibilityDrivers("party", effectiveSolo)
     SyncBlizzardRaidVisibility(false)
 
     local activeCount = 0
@@ -4363,7 +4452,7 @@ local function UpdatePartyGrid()
         local btn = gridMembers[i]
         local unit = btn.unit
         local exists = SafeUnitExists(unit)
-        if not inGrp and showSolo and i > 1 then
+        if ((not inGrp) or (inRaidOrBG and not IsGridPartyEnabled())) and effectiveSolo and i > 1 then
             exists = false
         end
         if exists then
@@ -4379,14 +4468,23 @@ local function UpdatePartyGrid()
     end
 
     if not inCombat then
-        gridContainer:SetSize(114, math.max(44, activeCount * 47))
-        if not isLocked and gridMover:IsShown() then
-            SyncGridMoverToContainer()
+        local h = math.max(44, activeCount * 47)
+        if inPosPreview and activeCount <= 1 and unlocked then
+            h = math.max(h, 140)
         end
-        for i = 1, 4 do
-            local f = _G["PartyMemberFrame" .. i]
-            if f and f:IsShown() then
-                f:Hide()
+        gridContainer:SetSize(114, h)
+        if isLocked then
+            gridMover:Hide()
+        else
+            SyncGridMoverToContainer()
+            gridMover:Show()
+        end
+        if IsGridPartyEnabled() and not inRaidOrBG then
+            for i = 1, 4 do
+                local f = _G["PartyMemberFrame" .. i]
+                if f and f:IsShown() then
+                    f:Hide()
+                end
             end
         end
     else
@@ -4396,7 +4494,11 @@ end
 
 local function UpdateAllPartyMembers()
     local inCombat = InCombatLockdown and InCombatLockdown()
-    if IsGridPartyEnabled() then
+    local s = GetSettings()
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    local inPosPreview = (s.gridPartyLocked == false) or (gridPreviewUntil > now)
+    local gridFeatureEnabled = IsClassFeaturesEnabled() and (s.useGridPartyFrames ~= false or s.useGridRaidFrames == true)
+    if IsGridPartyEnabled() or (gridFeatureEnabled and inPosPreview and not inCombat) then
         UpdatePartyGrid()
     else
         SyncGridVisibilityDrivers("none", false)
@@ -4858,6 +4960,7 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
     local okEv, errEv = pcall(function()
         if event == "PLAYER_LOGIN" then
             HookBlizzardUnitFrames()
+            ApplyGridContainerPosition()
             RefreshAllGridDispelBindings()
             UpdateAllPartyMembers()
             UpdateTargetFrame()
@@ -5024,6 +5127,7 @@ end)
 -- Immediate initialization if already in-game (e.g. after /reload)
 if IsLoggedIn and IsLoggedIn() then
     HookBlizzardUnitFrames()
+    ApplyGridContainerPosition()
     UpdateAllPartyMembers()
     UpdateTargetFrame()
 end
@@ -5048,15 +5152,17 @@ function FP:RefreshPartyGridLock()
         pendingCombatGridSync = true
         return
     end
+    UpdateAllPartyMembers()
+    if self.RefreshSettingsUI then self:RefreshSettingsUI() end
+end
+
+function FP:SetPartyGridLocked(locked)
     local s = GetSettings()
-    if gridMover then
-        if s.gridPartyLocked ~= false or not IsGridPartyEnabled() then
-            gridMover:Hide()
-        else
-            SyncGridMoverToContainer()
-            gridMover:Show()
-        end
+    s.gridPartyLocked = (locked == true)
+    if s.gridPartyLocked then
+        gridPreviewUntil = 0
     end
+    self:RefreshPartyGridLock()
 end
 
 function FP:SetPartyGridScale(scale)
@@ -5065,8 +5171,75 @@ function FP:SetPartyGridScale(scale)
             pendingCombatGridSync = true
             return
         end
-        gridContainer:SetScale(scale)
+        ApplyGridContainerPosition()
+        UpdateAllPartyMembers()
     end
+end
+
+function FP:SetPartyGridPosPreset(presetKey)
+    local s = GetSettings()
+    local chosen = FindGridPosPreset(presetKey)
+    s.gridPartyPosPreset = chosen.key
+    if chosen.key == "CUSTOM" then
+        s.gridPartyLocked = false
+    else
+        s.gridPartyPos = nil
+    end
+    gridContainer.posLoaded = false
+    gridPreviewUntil = ((GetTime and SafeCall(GetTime)) or 0) + 4.0
+    if not (InCombatLockdown and InCombatLockdown()) then
+        ApplyGridContainerPosition()
+        SyncGridPercentFromContainer()
+        UpdateAllPartyMembers()
+    else
+        pendingCombatGridSync = true
+    end
+    if self.RefreshSettingsUI then self:RefreshSettingsUI() end
+end
+
+function FP:SetPartyGridXY(xPct, yPct)
+    local s = GetSettings()
+    local curX = tonumber(xPct) or tonumber(s.gridPartyPosX) or 2
+    local curY = tonumber(yPct) or tonumber(s.gridPartyPosY) or 55
+    curX = math.max(0, math.min(92, math.floor(curX + 0.5)))
+    curY = math.max(8, math.min(95, math.floor(curY + 0.5)))
+    local uiW = (UIParent and UIParent:GetWidth()) or 1920
+    local uiH = (UIParent and UIParent:GetHeight()) or 1080
+    s.gridPartyPosPreset = "CUSTOM"
+    s.gridPartyPosX = curX
+    s.gridPartyPosY = curY
+    s.gridPartyPos = {
+        point = "TOPLEFT",
+        relPoint = "BOTTOMLEFT",
+        x = (curX / 100) * uiW,
+        y = (curY / 100) * uiH,
+        unscaled = true,
+    }
+    gridContainer.posLoaded = false
+    gridPreviewUntil = ((GetTime and SafeCall(GetTime)) or 0) + 4.0
+    if not (InCombatLockdown and InCombatLockdown()) then
+        ApplyGridContainerPosition()
+        UpdateAllPartyMembers()
+    else
+        pendingCombatGridSync = true
+    end
+end
+
+function FP:ResetPartyGridPos()
+    local s = GetSettings()
+    s.gridPartyPosPreset = "LEFT"
+    s.gridPartyPos = nil
+    gridContainer.posLoaded = false
+    gridPreviewUntil = ((GetTime and SafeCall(GetTime)) or 0) + 4.0
+    if not (InCombatLockdown and InCombatLockdown()) then
+        ApplyGridContainerPosition()
+        SyncGridPercentFromContainer()
+        UpdateAllPartyMembers()
+    else
+        pendingCombatGridSync = true
+    end
+    FP:Print((FP.L and FP.L["GRID_POS_RESET_MSG"]) or "Party/Raid Grid position reset.")
+    if self.RefreshSettingsUI then self:RefreshSettingsUI() end
 end
 
 local debugSeenErrors = {}
@@ -5909,7 +6082,7 @@ end
 SLASH_NKPARTY1 = "/nkparty"
 SlashCmdList["NKPARTY"] = function(msg)
     msg = (msg and msg:lower():match("^%s*(.-)%s*$")) or ""
-    if msg == "grid" or msg == "classic" or msg == "raid" then
+    if msg == "grid" or msg == "classic" or msg == "raid" or msg == "reset" or msg == "unlock" or msg == "lock" then
         SLASH_NKGRID1 = "/nkgrid"
         SlashCmdList["NKGRID"](msg)
     elseif msg == "log auto" then
@@ -5932,13 +6105,13 @@ SlashCmdList["NKGRID"] = function(msg)
     msg = (msg and msg:lower():match("^%s*(.-)%s*$")) or ""
     local s = GetSettings()
     if msg == "unlock" then
-        s.gridPartyLocked = false
-        FP:RefreshPartyGridLock()
-        FP:Print("Griglia Party: |cff00ff00SBLOCCATA|r (trascina la barra in cima per spostarla)")
+        FP:SetPartyGridLocked(false)
+        FP:Print("Griglia Party: |cff00ff00SBLOCCATA|r (trascina il riquadro verde sullo schermo per spostarla)")
     elseif msg == "lock" then
-        s.gridPartyLocked = true
-        FP:RefreshPartyGridLock()
+        FP:SetPartyGridLocked(true)
         FP:Print("Griglia Party: |cffffaa00BLOCCATA|r")
+    elseif msg == "reset" then
+        FP:ResetPartyGridPos()
     elseif msg == "solo" then
         s.gridPartyShowSolo = not (s.gridPartyShowSolo == true)
         FP:Print("Griglia Party (Anteprima Solo): " .. (s.gridPartyShowSolo and "|cff00ff00ATTIVA|r" or "|cffff0000DISATTIVA|r"))

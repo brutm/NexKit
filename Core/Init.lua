@@ -1769,6 +1769,9 @@ local SV_DEFAULTS = {
         gridPartyLocked         = true,
         gridPartyShowSolo       = false,
         gridPartyScale          = 1.0,
+        gridPartyPosPreset      = "LEFT",
+        gridPartyPosX           = 2,
+        gridPartyPosY           = 55,
         gridPartyPos            = nil,
 
         -- Spell Rotation Advisor

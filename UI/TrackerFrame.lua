@@ -1763,8 +1763,30 @@ local SETTINGS_CONTROLS = {
         {
             kind = "checkbox", key = "gridPartyLocked", default = true,
             labelKey = "SETTING_GRID_LOCKED", tipKey = "SETTING_GRID_LOCKED_TIP", fallback = "Lock Grid Party Frame position",
-            onChange = function()
-                if FP.RefreshPartyGridLock then FP:RefreshPartyGridLock() end
+            onChange = function(checked)
+                if FP.SetPartyGridLocked then
+                    FP:SetPartyGridLocked(checked)
+                elseif FP.RefreshPartyGridLock then
+                    FP:RefreshPartyGridLock()
+                end
+            end,
+        },
+        {
+            kind = "gridPos", key = "gridPartyPosPreset", default = "LEFT",
+            labelKey = "SETTING_GRID_POS", tipKey = "SETTING_GRID_POS_TIP", fallback = "Grid Position",
+        },
+        {
+            kind = "slider", key = "gridPartyPosX", default = 2, min = 0, max = 92, step = 1, integer = true, fmt = "%d%%",
+            labelKey = "SETTING_GRID_POS_X", tipKey = "SETTING_GRID_POS_X_TIP", fallback = "Horizontal Position (X)",
+            onChange = function(v)
+                if FP.SetPartyGridXY then FP:SetPartyGridXY(v, nil) end
+            end,
+        },
+        {
+            kind = "slider", key = "gridPartyPosY", default = 55, min = 8, max = 95, step = 1, integer = true, fmt = "%d%%",
+            labelKey = "SETTING_GRID_POS_Y", tipKey = "SETTING_GRID_POS_Y_TIP", fallback = "Vertical Position (Y)",
+            onChange = function(v)
+                if FP.SetPartyGridXY then FP:SetPartyGridXY(nil, v) end
             end,
         },
         {
@@ -1779,6 +1801,13 @@ local SETTINGS_CONTROLS = {
             labelKey = "SETTING_GRID_SCALE", tipKey = "SETTING_GRID_SCALE_TIP", fallback = "Grid Party Scale",
             onChange = function(v)
                 if FP.SetPartyGridScale then FP:SetPartyGridScale(v) end
+            end,
+        },
+        {
+            kind = "button", key = "resetGridPosBtn",
+            labelKey = "SETTING_GRID_RESET", tipKey = "SETTING_GRID_RESET_TIP", fallback = "Reset Grid Position",
+            onClick = function()
+                if FP.ResetPartyGridPos then FP:ResetPartyGridPos() end
             end,
         },
     },
@@ -2241,21 +2270,31 @@ local function BuildDropdownItems(kind)
             })
         end
         return items
-    elseif kind == "dispelPos" or kind == "dispelSound" then
+    elseif kind == "dispelPos" or kind == "dispelSound" or kind == "gridPos" then
         local L = FP.L or {}
         local s = (NexusKitDB and NexusKitDB.settings) or {}
-        local isPos = (kind == "dispelPos")
-        local opts = isPos and (FP.DISPEL_POS_PRESETS or {}) or (FP.DISPEL_SOUND_PRESETS or {})
-        local current = isPos and (s.dispelAlertPosPreset or "TOPRIGHT") or (s.dispelAlertSoundPreset or "readycheck")
+        local opts, current
+        if kind == "gridPos" then
+            opts = FP.GRID_POS_PRESETS or {}
+            current = s.gridPartyPosPreset or "LEFT"
+        elseif kind == "dispelPos" then
+            opts = FP.DISPEL_POS_PRESETS or {}
+            current = s.dispelAlertPosPreset or "TOPRIGHT"
+        else
+            opts = FP.DISPEL_SOUND_PRESETS or {}
+            current = s.dispelAlertSoundPreset or "readycheck"
+        end
         local items = {}
         for _, opt in ipairs(opts) do
             table.insert(items, {
                 text    = L[opt.labelKey] or opt.fallback,
                 checked = (current == opt.key),
                 func    = function()
-                    if isPos and FP.SetDispelAlertPosPreset then
+                    if kind == "gridPos" and FP.SetPartyGridPosPreset then
+                        FP:SetPartyGridPosPreset(opt.key)
+                    elseif kind == "dispelPos" and FP.SetDispelAlertPosPreset then
                         FP:SetDispelAlertPosPreset(opt.key)
-                    elseif not isPos and FP.SetDispelAlertSoundPreset then
+                    elseif kind == "dispelSound" and FP.SetDispelAlertSoundPreset then
                         FP:SetDispelAlertSoundPreset(opt.key)
                     end
                 end,
@@ -2381,7 +2420,7 @@ local function PopulateTabControls(panel, tabId, widgetStore)
             local widget = CreateSettingSlider(panel, def, y)
             widgetStore[#widgetStore + 1] = { def = def, widget = widget }
             y = y - 30
-        elseif def.kind == "locale" or def.kind == "theme" or def.kind == "rewardSpec" or def.kind == "rotationMode" or def.kind == "dispelPos" or def.kind == "dispelSound" then
+        elseif def.kind == "locale" or def.kind == "theme" or def.kind == "rewardSpec" or def.kind == "rotationMode" or def.kind == "dispelPos" or def.kind == "dispelSound" or def.kind == "gridPos" then
             y = y - 4
             local widget = CreateDropdownRow(panel, def, y)
             widgetStore[#widgetStore + 1] = { def = def, widget = widget }
@@ -2778,12 +2817,15 @@ function FP:RefreshSettingsUI()
             if w.dropdown.arrow then
                 w.dropdown.arrow:SetTextColor(ACCENT.r, ACCENT.g, ACCENT.b, 1)
             end
-        elseif def.kind == "rotationMode" or def.kind == "dispelPos" or def.kind == "dispelSound" then
+        elseif def.kind == "rotationMode" or def.kind == "dispelPos" or def.kind == "dispelSound" or def.kind == "gridPos" then
             w.label:SetText((L[def.labelKey] or def.fallback) .. ":")
             local opts, current
             if def.kind == "rotationMode" then
                 opts = ROTATION_MODE_OPTIONS
                 current = settings.rotationMode or "always"
+            elseif def.kind == "gridPos" then
+                opts = FP.GRID_POS_PRESETS or {}
+                current = settings.gridPartyPosPreset or "LEFT"
             elseif def.kind == "dispelPos" then
                 opts = FP.DISPEL_POS_PRESETS or {}
                 current = settings.dispelAlertPosPreset or "TOPRIGHT"
