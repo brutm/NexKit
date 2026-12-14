@@ -3323,20 +3323,23 @@ local function ApplyGridContainerPosition()
     if InCombatLockdown and InCombatLockdown() then return end
     local s = GetSettings()
     local scale = s.gridPartyScale or 1.0
+    if scale <= 0 then scale = 1.0 end
+    if type(s.gridPartyPos) == "table" and s.gridPartyPos.point and not s.gridPartyPos.unscaled then
+        s.gridPartyPos.x = (s.gridPartyPos.x or 30) * scale
+        s.gridPartyPos.y = (s.gridPartyPos.y or 40) * scale
+        s.gridPartyPos.unscaled = true
+        s.gridPartyPosPreset = "CUSTOM"
+    end
     gridContainer:SetScale(scale)
     gridContainer:ClearAllPoints()
     if type(s.gridPartyPos) == "table" and s.gridPartyPos.point then
-        local px = s.gridPartyPos.x or 30
-        local py = s.gridPartyPos.y or 40
-        if s.gridPartyPos.unscaled then
-            px = px / scale
-            py = py / scale
-        end
+        local px = (s.gridPartyPos.x or 30) / scale
+        local py = (s.gridPartyPos.y or 40) / scale
         gridContainer:SetPoint(s.gridPartyPos.point, UIParent, s.gridPartyPos.relPoint or "BOTTOMLEFT", px, py)
     else
         local preset = FindGridPosPreset(s.gridPartyPosPreset or "LEFT")
         if preset.key == "CUSTOM" then preset = GRID_POS_PRESETS[1] end
-        gridContainer:SetPoint(preset.point, UIParent, preset.relPoint, preset.x, preset.y)
+        gridContainer:SetPoint(preset.point, UIParent, preset.relPoint, preset.x / scale, preset.y / scale)
     end
     gridContainer.posLoaded = true
     if (s.gridPartyPosPreset or "LEFT") ~= "CUSTOM" or s.gridPartyPosX == nil or s.gridPartyPosY == nil then
@@ -5171,6 +5174,22 @@ function FP:SetPartyGridScale(scale)
             pendingCombatGridSync = true
             return
         end
+        local s = GetSettings()
+        if type(s.gridPartyPos) == "table" and s.gridPartyPos.point and not s.gridPartyPos.unscaled then
+            local oldL, oldT = gridContainer:GetLeft(), gridContainer:GetTop()
+            local oldS = gridContainer:GetScale() or 1.0
+            if oldL and oldT then
+                s.gridPartyPos = {
+                    point = "TOPLEFT",
+                    relPoint = "BOTTOMLEFT",
+                    x = oldL * oldS,
+                    y = oldT * oldS,
+                    unscaled = true,
+                }
+                s.gridPartyPosPreset = "CUSTOM"
+            end
+        end
+        gridPreviewUntil = ((GetTime and SafeCall(GetTime)) or 0) + 3.0
         ApplyGridContainerPosition()
         UpdateAllPartyMembers()
     end
