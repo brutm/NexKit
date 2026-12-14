@@ -1829,14 +1829,20 @@ function FP:ResetSettingsToDefaults()
     NexusKitDB.settings = {}
     InitTable(NexusKitDB.settings, SV_DEFAULTS.settings)
     NexusKitDB.settings._migratedMinimapPinOff = true
+    NexusKitDB.settings._migratedGridSoloDefaultOff = true
     if self.ApplyArrowLockVisual then self:ApplyArrowLockVisual() end
     if self.RefreshArrowLockVisual then self:RefreshArrowLockVisual() end
     if self.RefreshMinimapButton then self:RefreshMinimapButton() end
+    if self.RefreshClassFrames then self:RefreshClassFrames() end
+    if self.RefreshDispelAlert then self:RefreshDispelAlert() end
+    if self.RefreshRotationAdvisor then self:RefreshRotationAdvisor() end
+    if self.RefreshBuffAdvisor then self:RefreshBuffAdvisor() end
     self:ApplyLocale(NexusKitDB.settings.locale)
     if self.RefreshQuestRewardHighlights then self:RefreshQuestRewardHighlights() end
     if self.UpdateCurrentStep and self.activeRoute then
         self:UpdateCurrentStep()
     end
+    if self.RefreshSettingsUI then self:RefreshSettingsUI() end
 end
 
 ------------------------------------------------------------------------
@@ -2155,6 +2161,10 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2)
         if NexKitDB.settings and not NexKitDB.settings._migratedMinimapPinOff then
             NexKitDB.settings.showMinimapPin = false
             NexKitDB.settings._migratedMinimapPinOff = true
+        end
+        if NexKitDB.settings and not NexKitDB.settings._migratedGridSoloDefaultOff then
+            NexKitDB.settings.gridPartyShowSolo = false
+            NexKitDB.settings._migratedGridSoloDefaultOff = true
         end
 
         -- Initialise per-character saved variables
