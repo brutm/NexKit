@@ -1092,6 +1092,21 @@ local function ApplyAuraSlotCooldown(cdFrame, auraEntry)
 end
 
 local GRID_UNITS = { "player", "party1", "party2", "party3", "party4" }
+local RAID_UNITS = {}
+for r = 1, 40 do
+    RAID_UNITS[r] = "raid" .. r
+end
+
+local function IsInRaidGroupNow()
+    if IsInRaid and SafeBoolean(SafeCall(IsInRaid), false) == true then
+        return true
+    end
+    return SafeUnitExists("raid1")
+end
+
+local function GetActiveGroupUnits()
+    return IsInRaidGroupNow() and RAID_UNITS or GRID_UNITS
+end
 local knownAuraMetaByUnit = {}
 local lastGuidByUnit = {}
 local lastNameByUnit = {}
@@ -1141,7 +1156,7 @@ end
 local function ResolvePartyUnitByName(targetName)
     if not IsSafeStr(targetName) then return nil end
     local shortTarget = targetName:match("^([^%-]+)") or targetName
-    for _, u in ipairs(GRID_UNITS) do
+    for _, u in ipairs(GetActiveGroupUnits()) do
         if SafeUnitExists(u) then
             local uName = SafeUnitName(u)
             if uName then
@@ -1704,7 +1719,8 @@ local function HandleCombatSpellCastSent(casterUnit, targetName, castGUID, spell
 end
 
 local function HandleCombatSpellCastSucceeded(casterUnit, castGUID, spellId)
-    if not casterUnit or not (SafeUnitIsUnit(casterUnit, "player") or tostring(casterUnit):match("^party%d+$")) then
+    local uStr = casterUnit and tostring(casterUnit) or ""
+    if not casterUnit or not (SafeUnitIsUnit(casterUnit, "player") or uStr:match("^party%d+$") or uStr:match("^raid%d+$")) then
         return
     end
     local pending = IsSafeStr(castGUID) and pendingCastTargets[castGUID] or nil
@@ -1713,11 +1729,12 @@ local function HandleCombatSpellCastSucceeded(casterUnit, castGUID, spellId)
     local spellName, spellIcon = GetSpellNameAndIconSafe(resolvedSpellId)
     if not spellName then return end
 
+    local activeUnits = GetActiveGroupUnits()
     local dispelSchools = COMBAT_DISPEL_SPELLS[spellName]
     local targetUnit = (pending and pending.targetName and ResolvePartyUnitByName(pending.targetName)) or nil
     if not targetUnit and SafeUnitIsUnit(casterUnit, "player") then
         if SafeUnitExists("target") and SafeBoolean(SafeCall(UnitIsFriend, "player", "target"), false) == true then
-            for _, u in ipairs(GRID_UNITS) do
+            for _, u in ipairs(activeUnits) do
                 if SafeUnitExists(u) and SafeUnitIsUnit("target", u) then
                     targetUnit = u
                     break
@@ -1743,7 +1760,7 @@ local function HandleCombatSpellCastSucceeded(casterUnit, castGUID, spellId)
     local meta = COMBAT_CAST_BUFF_SPELLS[spellName]
     if meta then
         if meta.group then
-            for _, u in ipairs(GRID_UNITS) do
+            for _, u in ipairs(activeUnits) do
                 if SafeUnitExists(u) then
                     StampCombatCastBuff(u, casterUnit, spellName, resolvedSpellId, spellIcon, meta)
                 end
@@ -2202,8 +2219,8 @@ local function SafeReadBuffAura(aura, unit)
     }
 end
 
-local function SyncGuidCacheOnRosterUpdate()
-    for _, u in ipairs(GRID_UNITS) do
+local function SyncGuidCacheForUnitList(unitList)
+    for _, u in ipairs(unitList) do
         if not SafeUnitExists(u) then
             lastGuidByUnit[u] = nil
             lastNameByUnit[u] = nil
@@ -2224,8 +2241,21 @@ local function SyncGuidCacheOnRosterUpdate()
                 end
             elseif u ~= "player" then
                 -- If both GUID and Name are secret and slot count shrank, keep "player" intact
-                -- and retain party slot mapping only if its previous occupant still matches.
+                -- and retain slot mapping only if its previous occupant still matches.
             end
+        end
+    end
+end
+
+local function SyncGuidCacheOnRosterUpdate()
+    SyncGuidCacheForUnitList(GRID_UNITS)
+    if IsInRaidGroupNow() then
+        SyncGuidCacheForUnitList(RAID_UNITS)
+    else
+        for _, u in ipairs(RAID_UNITS) do
+            lastGuidByUnit[u] = nil
+            lastNameByUnit[u] = nil
+            ClearUnitSlotMetadata(u)
         end
     end
 end
@@ -3115,11 +3145,102 @@ end
 -------------------------------------------------------------------------------
 -- 1c. Raid-Style Grid Party Frames (Grid / Incursione Stile)
 -------------------------------------------------------------------------------
+local function IsInRaidOrBattleground()
+    if IsInRaid and SafeBoolean(SafeCall(IsInRaid), false) == true then
+        return true, "raid"
+    end
+    if UnitInBattleground then
+        local okB, bgIdx = pcall(UnitInBattleground, "player")
+        if okB and bgIdx ~= nil and SafeBoolean(bgIdx, false) == true then
+            if type(bgIdx) ~= "number" or bgIdx > 0 then
+                return true, "pvp"
+            end
+        end
+    end
+    if C_PvP and C_PvP.IsBattleground and SafeBoolean(SafeCall(C_PvP.IsBattleground), false) == true then
+        return true, "pvp"
+    end
+    if IsInInstance then
+        local okI, inInst, instType = pcall(IsInInstance)
+        if okI and SafeBoolean(inInst, false) == true and (instType == "raid" or instType == "pvp") then
+            return true, instType
+        end
+    end
+    return false, nil
+end
+
+local function IsGridRaidEnabled()
+    return IsClassFeaturesEnabled() and (GetSettings().useGridRaidFrames == true)
+end
+
 local function IsGridPartyEnabled()
-    return IsClassFeaturesEnabled() and GetSettings().useGridPartyFrames ~= false
+    if not IsClassFeaturesEnabled() then return false end
+    local s = GetSettings()
+    if IsInRaidOrBattleground() then
+        return s.useGridRaidFrames == true
+    end
+    return s.useGridPartyFrames ~= false
+end
+
+function FP:IsNexusKitGridActive()
+    return IsGridPartyEnabled()
+end
+
+local blizzRaidFramesHiddenByNK = false
+
+local function HookBlizzardRaidContainers()
+    for _, gName in ipairs({ "CompactRaidFrameContainer", "CompactPartyFrame" }) do
+        local f = _G[gName]
+        if f and not IsForbiddenObj(f) and f.HookScript and not f.nkRaidHideHooked then
+            f.nkRaidHideHooked = true
+            f:HookScript("OnShow", function(self)
+                if IsGridPartyEnabled() and IsInRaidOrBattleground() then
+                    if not (InCombatLockdown and InCombatLockdown()) then
+                        blizzRaidFramesHiddenByNK = true
+                        self:Hide()
+                    else
+                        pendingCombatGridSync = true
+                    end
+                end
+            end)
+        end
+    end
+end
+
+local function SyncBlizzardRaidVisibility(wantReplace)
+    if InCombatLockdown and InCombatLockdown() then return end
+    HookBlizzardRaidContainers()
+    if wantReplace then
+        for _, gName in ipairs({ "CompactRaidFrameContainer", "CompactPartyFrame" }) do
+            local f = _G[gName]
+            if f and not IsForbiddenObj(f) and f.IsShown and f:IsShown() then
+                blizzRaidFramesHiddenByNK = true
+                pcall(f.Hide, f)
+            end
+        end
+        for i = 1, 4 do
+            local pf = _G["PartyMemberFrame" .. i]
+            if pf and not IsForbiddenObj(pf) and pf:IsShown() then
+                pcall(pf.Hide, pf)
+            end
+        end
+    elseif blizzRaidFramesHiddenByNK then
+        blizzRaidFramesHiddenByNK = false
+        if IsInRaidOrBattleground() then
+            if CompactRaidFrameManager_UpdateShown and CompactRaidFrameManager and not IsForbiddenObj(CompactRaidFrameManager) then
+                pcall(CompactRaidFrameManager_UpdateShown, CompactRaidFrameManager)
+            end
+            local crfc = _G["CompactRaidFrameContainer"]
+            if crfc and not IsForbiddenObj(crfc) and not crfc:IsShown() then
+                pcall(crfc.Show, crfc)
+            end
+        end
+    end
 end
 
 local gridMembers = {}
+local raidMembers = {}
+local playerRaidBtn = nil
 local gridContainer = CreateFrame("Frame", "NexusKitPartyGrid", UIParent)
 gridContainer:SetSize(114, 240)
 gridContainer:SetClampedToScreen(true)
@@ -3270,24 +3391,31 @@ end
 
 local function RefreshAllGridDispelBindings()
     if InCombatLockdown and InCombatLockdown() then return end
-    for i = 1, 5 do
+    for i = 1, #gridMembers do
         if gridMembers[i] then
             ConfigureGridDispelBinding(gridMembers[i])
         end
     end
+    for r = 1, #raidMembers do
+        if raidMembers[r] then
+            ConfigureGridDispelBinding(raidMembers[r])
+        end
+    end
 end
 
-for i = 1, 5 do
-    local unit = GRID_UNITS[i]
-    local btn = CreateFrame("Button", "NKPartyGridMember" .. i, gridContainer, "SecureUnitButtonTemplate")
-    btn:SetSize(114, 44)
+local function CreateGridMemberButton(frameName, unit, isRaidCell)
+    local isRaid = (isRaidCell == true)
+    local btn = CreateFrame("Button", frameName, gridContainer, "SecureUnitButtonTemplate")
+    btn:SetSize(isRaid and 78 or 114, isRaid and 34 or 44)
     btn:SetAttribute("type1", "target")
+    if isRaid then
+        btn:SetAttribute("type2", "togglemenu")
+    end
     btn:SetAttribute("unit", unit)
     btn:RegisterForClicks("AnyUp", "AnyDown")
     btn.unit = unit
+    btn.isRaidCell = isRaid
     ConfigureGridDispelBinding(btn)
-
-    btn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", 0, -((i - 1) * 47))
 
     -- 1px cell border
     local border = CreateFrame("Frame", nil, btn, "BackdropTemplate")
@@ -3342,9 +3470,10 @@ for i = 1, 5 do
     end
 
     -- Health Bar
+    local barBottom = isRaid and 5 or 6
     local hpBar = CreateFrame("StatusBar", nil, btn)
     hpBar:SetPoint("TOPLEFT", btn, "TOPLEFT", 1, -1)
-    hpBar:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 6)
+    hpBar:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, barBottom)
     hpBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     hpBar:SetMinMaxValues(0, 1)
     hpBar:SetValue(1)
@@ -3361,7 +3490,7 @@ for i = 1, 5 do
     local powerBar = CreateFrame("StatusBar", nil, btn)
     powerBar:SetPoint("BOTTOMLEFT", btn, "BOTTOMLEFT", 1, 1)
     powerBar:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -1, 1)
-    powerBar:SetHeight(5)
+    powerBar:SetHeight(isRaid and 4 or 5)
     powerBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     powerBar:SetMinMaxValues(0, 1)
     powerBar:SetValue(1)
@@ -3375,33 +3504,43 @@ for i = 1, 5 do
 
     -- Name Text (Crisp white with shadow; width clamped so secret names in combat render cleanly)
     local nameText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    nameText:SetPoint("TOPLEFT", hpBar, "TOPLEFT", 4, -3)
-    nameText:SetWidth(76)
+    nameText:SetPoint("TOPLEFT", hpBar, "TOPLEFT", isRaid and 3 or 4, isRaid and -2 or -3)
+    nameText:SetWidth(isRaid and 50 or 76)
     nameText:SetWordWrap(false)
+    if isRaid then
+        local nFont = nameText:GetFont()
+        if nFont then nameText:SetFont(nFont, 10, "") end
+    end
     nameText:SetShadowOffset(1, -1)
     nameText:SetJustifyH("LEFT")
     btn.nameText = nameText
 
-    -- Character Level Text (Bottom-left above power bar, clear of name/buffs/debuffs)
-    local levelText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    levelText:SetPoint("BOTTOMLEFT", hpBar, "BOTTOMLEFT", 3, 2)
-    local lFont = levelText:GetFont()
-    if lFont then levelText:SetFont(lFont, 9, "OUTLINE") end
-    levelText:SetShadowOffset(1, -1)
-    levelText:SetJustifyH("LEFT")
-    btn.levelText = levelText
+    -- Character Level Text (Party only; omitted on compact Raid cells so HoT icons sit cleanly in bottom-left)
+    if not isRaid then
+        local levelText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        levelText:SetPoint("BOTTOMLEFT", hpBar, "BOTTOMLEFT", 3, 2)
+        local lFont = levelText:GetFont()
+        if lFont then levelText:SetFont(lFont, 9, "OUTLINE") end
+        levelText:SetShadowOffset(1, -1)
+        levelText:SetJustifyH("LEFT")
+        btn.levelText = levelText
+    end
 
     -- Health Deficit / Status Text
     local hpText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hpText:SetPoint("TOPRIGHT", hpBar, "TOPRIGHT", -4, -3)
+    hpText:SetPoint("TOPRIGHT", hpBar, "TOPRIGHT", isRaid and -3 or -4, isRaid and -2 or -3)
+    if isRaid then
+        local hFont = hpText:GetFont()
+        if hFont then hpText:SetFont(hFont, 9, "") end
+    end
     hpText:SetShadowOffset(1, -1)
     hpText:SetJustifyH("RIGHT")
     btn.hpText = hpText
 
-    -- Role Icon (Tank / Healer / DPS in bottom-right of health bar, clear of debuffs, level & buffs)
+    -- Role Icon (Tank / Healer / DPS in bottom-right of health bar, clear of debuffs & buffs)
     local roleOverlay = CreateFrame("Frame", nil, hpBar)
-    roleOverlay:SetSize(14, 14)
-    roleOverlay:SetPoint("BOTTOMRIGHT", hpBar, "BOTTOMRIGHT", -3, 2)
+    roleOverlay:SetSize(isRaid and 12 or 14, isRaid and 12 or 14)
+    roleOverlay:SetPoint("BOTTOMRIGHT", hpBar, "BOTTOMRIGHT", isRaid and -2 or -3, 2)
     roleOverlay:SetFrameLevel(hpBar:GetFrameLevel() + 2)
     roleOverlay:Hide()
 
@@ -3410,13 +3549,19 @@ for i = 1, 5 do
     btn.roleOverlay = roleOverlay
     btn.roleIcon = roleIcon
 
-    -- Player Buff Icons (3 slots placed cleanly OUTSIDE to the right of the health bar)
+    -- Player Buff Icons (Party: 3 slots outside right; Raid: 2 compact slots inside bottom-left)
     btn.buffSlots = {}
-    for b = 1, 3 do
-        local bBtn = CreateFrame("Button", nil, btn, "BackdropTemplate")
-        bBtn:SetSize(18, 18)
-        bBtn:SetFrameLevel(btn:GetFrameLevel() + 5)
-        bBtn:SetPoint("LEFT", btn, "RIGHT", 5 + (b - 1) * 20, 0)
+    local numBuffs = isRaid and 2 or 3
+    for b = 1, numBuffs do
+        local bParent = isRaid and hpBar or btn
+        local bBtn = CreateFrame("Button", nil, bParent, "BackdropTemplate")
+        bBtn:SetSize(isRaid and 12 or 18, isRaid and 12 or 18)
+        bBtn:SetFrameLevel(isRaid and (hpBar:GetFrameLevel() + 3) or (btn:GetFrameLevel() + 5))
+        if isRaid then
+            bBtn:SetPoint("BOTTOMLEFT", hpBar, "BOTTOMLEFT", 2 + (b - 1) * 14, 2)
+        else
+            bBtn:SetPoint("LEFT", btn, "RIGHT", 5 + (b - 1) * 20, 0)
+        end
         bBtn:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3471,10 +3616,13 @@ for i = 1, 5 do
 
     -- Debuff Icons (2 slots in top right)
     btn.debuffSlots = {}
+    local debSize = isRaid and 13 or 16
+    local debStep = isRaid and 15 or 18
     for d = 1, 2 do
         local dBtn = CreateFrame("Button", nil, hpBar, "BackdropTemplate")
-        dBtn:SetSize(16, 16)
-        dBtn:SetPoint("TOPRIGHT", hpBar, "TOPRIGHT", -((d - 1) * 18 + 2), -2)
+        dBtn:SetSize(debSize, debSize)
+        dBtn:SetPoint("TOPRIGHT", hpBar, "TOPRIGHT", -((d - 1) * debStep + 2), -2)
+        dBtn:SetFrameLevel(hpBar:GetFrameLevel() + 3)
         dBtn:SetBackdrop({
             bgFile = "Interface\\Buttons\\WHITE8x8",
             edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -3540,34 +3688,74 @@ for i = 1, 5 do
         end
         GameTooltip:Hide()
     end)
-    btn:SetScript("OnMouseUp", function(self, button)
-        if button == "RightButton" and not (InCombatLockdown and InCombatLockdown()) then
-            local u = self.unit
-            if u and UnitExists(u) then
-                if u == "player" and PlayerFrameDropDown then
-                    ToggleDropDownMenu(1, nil, PlayerFrameDropDown, "cursor")
-                else
-                    local num = u:match("^party(%d+)$")
-                    local dd = num and _G["PartyMemberFrame" .. num .. "DropDown"]
-                    if dd then
-                        ToggleDropDownMenu(1, nil, dd, "cursor")
+    if not isRaid then
+        btn:SetScript("OnMouseUp", function(self, button)
+            if button == "RightButton" and not (InCombatLockdown and InCombatLockdown()) then
+                local u = self.unit
+                if u and UnitExists(u) then
+                    if u == "player" and PlayerFrameDropDown then
+                        ToggleDropDownMenu(1, nil, PlayerFrameDropDown, "cursor")
+                    else
+                        local num = u:match("^party(%d+)$")
+                        local dd = num and _G["PartyMemberFrame" .. num .. "DropDown"]
+                        if dd then
+                            ToggleDropDownMenu(1, nil, dd, "cursor")
+                        end
                     end
                 end
             end
-        end
-    end)
+        end)
+    end
 
+    return btn
+end
+
+for i = 1, 5 do
+    local btn = CreateGridMemberButton("NKPartyGridMember" .. i, GRID_UNITS[i], false)
+    btn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", 0, -((i - 1) * 47))
+    btn:Hide()
     gridMembers[i] = btn
 end
 
+local function EnsureRaidGridMembers()
+    if #raidMembers == 40 then return true end
+    if InCombatLockdown and InCombatLockdown() then
+        return false
+    end
+    for r = 1, 40 do
+        if not raidMembers[r] then
+            local btn = CreateGridMemberButton("NKPartyGridRaidMember" .. r, RAID_UNITS[r], true)
+            local col = math.floor((r - 1) / 5)
+            local row = (r - 1) % 5
+            btn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * 81, -(row * 37))
+            btn:Hide()
+            raidMembers[r] = btn
+        end
+    end
+    return true
+end
+
 local pendingCombatGridSync = false
+local gridDriversMode = "none" -- "none" | "party" | "raid"
 local gridDriversActive = false
 local gridDriversSoloState = nil
 
--- Register Blizzard secure unit visibility drivers (RegisterUnitWatch for party1..4 and
--- RegisterStateDriver for player) so party members joining or leaving DURING combat appear
--- and disappear immediately without InCombatLockdown() blocking btn:Show()/btn:Hide().
-local function SyncGridVisibilityDrivers(enabled, showSolo)
+-- Register Blizzard secure unit visibility drivers (RegisterUnitWatch for party1..4 / raid1..40
+-- and RegisterStateDriver for player) so members joining or leaving DURING combat appear and
+-- disappear immediately without InCombatLockdown() blocking btn:Show()/btn:Hide().
+local function UnregisterGridMemberList(list)
+    for idx = 1, #list do
+        local mBtn = list[idx]
+        if mBtn then
+            if UnregisterUnitWatch then pcall(UnregisterUnitWatch, mBtn) end
+            if UnregisterStateDriver then pcall(UnregisterStateDriver, mBtn, "visibility") end
+            mBtn:Hide()
+        end
+    end
+end
+
+local function SyncGridVisibilityDrivers(mode, showSolo)
+    if mode == true then mode = "party" elseif mode == false or not mode then mode = "none" end
     if not (RegisterUnitWatch and RegisterStateDriver) then
         return
     end
@@ -3576,36 +3764,50 @@ local function SyncGridVisibilityDrivers(enabled, showSolo)
         return
     end
     local wantSolo = (showSolo == true)
-    if enabled then
-        if gridDriversActive and gridDriversSoloState == wantSolo then
+    if mode == "party" then
+        if gridDriversMode == "party" and gridDriversSoloState == wantSolo then
             return
         end
+        UnregisterGridMemberList(raidMembers)
         local pBtn = gridMembers[1]
         if pBtn then
             if UnregisterUnitWatch then pcall(UnregisterUnitWatch, pBtn) end
-            if RegisterStateDriver then
-                pcall(RegisterStateDriver, pBtn, "visibility", wantSolo and "show" or "[group] show; hide")
-            end
+            pcall(RegisterStateDriver, pBtn, "visibility", wantSolo and "show" or "[group] show; hide")
         end
         for i = 2, 5 do
             local mBtn = gridMembers[i]
             if mBtn then
                 if UnregisterStateDriver then pcall(UnregisterStateDriver, mBtn, "visibility") end
-                if RegisterUnitWatch then pcall(RegisterUnitWatch, mBtn) end
+                pcall(RegisterUnitWatch, mBtn)
             end
         end
+        gridDriversMode = "party"
         gridDriversActive = true
         gridDriversSoloState = wantSolo
-    else
-        if not gridDriversActive then return end
-        for i = 1, 5 do
-            local mBtn = gridMembers[i]
-            if mBtn then
-                if UnregisterUnitWatch then pcall(UnregisterUnitWatch, mBtn) end
-                if UnregisterStateDriver then pcall(UnregisterStateDriver, mBtn, "visibility") end
-                mBtn:Hide()
+    elseif mode == "raid" then
+        if gridDriversMode == "raid" then
+            return
+        end
+        if not EnsureRaidGridMembers() then
+            pendingCombatGridSync = true
+            return
+        end
+        UnregisterGridMemberList(gridMembers)
+        for r = 1, 40 do
+            local rBtn = raidMembers[r]
+            if rBtn then
+                if UnregisterStateDriver then pcall(UnregisterStateDriver, rBtn, "visibility") end
+                pcall(RegisterUnitWatch, rBtn)
             end
         end
+        gridDriversMode = "raid"
+        gridDriversActive = true
+        gridDriversSoloState = nil
+    else
+        if gridDriversMode == "none" and not gridDriversActive then return end
+        UnregisterGridMemberList(gridMembers)
+        UnregisterGridMemberList(raidMembers)
+        gridDriversMode = "none"
         gridDriversActive = false
         gridDriversSoloState = nil
     end
@@ -3702,7 +3904,9 @@ local function UpdateGridMember(btn)
 
     local okName, rawName = pcall(UnitName, unit)
     if okName and IsSafeStr(rawName) then
-        local dispName = (#rawName > 11) and (string.sub(rawName, 1, 9) .. "..") or rawName
+        local maxLen = btn.isRaidCell and 7 or 11
+        local cutLen = btn.isRaidCell and 6 or 9
+        local dispName = (#rawName > maxLen) and (string.sub(rawName, 1, cutLen) .. "..") or rawName
         btn.lastSafeName = dispName
         btn.nameText:SetText(dispName)
     elseif okName and IsSecretVal(rawName) then
@@ -3729,7 +3933,7 @@ local function UpdateGridMember(btn)
     end
 
     if btn.roleOverlay and btn.roleIcon then
-        local unitRole = ResolveUnitPartyRole(unit, class, true)
+        local unitRole = ResolveUnitPartyRole(unit, class, not btn.isRaidCell)
         ApplyRoleIcon(btn.roleOverlay, btn.roleIcon, unitRole)
     end
 
@@ -3847,7 +4051,8 @@ local function UpdateGridMember(btn)
 
     -- Auras (DBM-filtered Major Combat Buffs, Externals, Defensives & HoTs)
     local buffs = GetPartyUnitBuffs(unit)
-    for b = 1, 3 do
+    local maxBuffSlots = #btn.buffSlots
+    for b = 1, maxBuffSlots do
         local bBtn = btn.buffSlots[b]
         if b <= #buffs then
             local buff = buffs[b]
@@ -3930,7 +4135,8 @@ local function UpdateGridMember(btn)
             end
         end
     end
-    for d = 1, 2 do
+    local maxDebuffSlots = #btn.debuffSlots
+    for d = 1, maxDebuffSlots do
         local dBtn = btn.debuffSlots[d]
         if d <= #debuffs then
             local debuff = debuffs[d]
@@ -3968,12 +4174,132 @@ local function UpdateGridMember(btn)
     end
 end
 
+local function UpdateGridMemberByUnit(unit)
+    if not unit or not IsGridPartyEnabled() then return end
+    if gridDriversMode == "raid" then
+        local rIdx = tonumber(type(unit) == "string" and unit:match("^raid(%d+)$"))
+        if rIdx and raidMembers[rIdx] then
+            UpdateGridMember(raidMembers[rIdx])
+            return
+        end
+        if unit == "player" and playerRaidBtn then
+            UpdateGridMember(playerRaidBtn)
+        end
+        return
+    end
+    if unit == "player" then
+        if gridMembers[1] then UpdateGridMember(gridMembers[1]) end
+    elseif type(unit) == "string" then
+        local pIdx = tonumber(unit:match("^party(%d+)$"))
+        if pIdx and gridMembers[pIdx + 1] then
+            UpdateGridMember(gridMembers[pIdx + 1])
+        end
+    end
+end
+
+local function LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
+    if not EnsureRaidGridMembers() then
+        pendingCombatGridSync = true
+        return
+    end
+    SyncGridVisibilityDrivers("raid", false)
+    SyncBlizzardRaidVisibility(true)
+
+    local grouped = {}
+    for g = 1, 8 do grouped[g] = {} end
+    local activeSet = {}
+    playerRaidBtn = nil
+
+    for r = 1, 40 do
+        local rUnit = RAID_UNITS[r]
+        if SafeUnitExists(rUnit) then
+            activeSet[r] = true
+            if SafeUnitIsUnit(rUnit, "player") then
+                playerRaidBtn = raidMembers[r]
+            end
+            local sub = nil
+            if GetRaidRosterInfo then
+                local _, _, sg = SafeCall(GetRaidRosterInfo, r)
+                if type(sg) == "number" and sg >= 1 and sg <= 8 then
+                    sub = sg
+                end
+            end
+            if not sub then
+                sub = math.floor((r - 1) / 5) + 1
+            end
+            grouped[sub][#grouped[sub] + 1] = r
+        end
+    end
+
+    local col = 0
+    local maxRows = 1
+    local usedCols = 0
+
+    for g = 1, 8 do
+        local list = grouped[g]
+        if #list > 0 then
+            local row = 0
+            for _, rIdx in ipairs(list) do
+                if row >= 5 then
+                    col = col + 1
+                    row = 0
+                end
+                local rBtn = raidMembers[rIdx]
+                if not inCombat and rBtn then
+                    rBtn:ClearAllPoints()
+                    rBtn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * 81, -(row * 37))
+                end
+                row = row + 1
+                if row > maxRows then maxRows = row end
+                usedCols = math.max(usedCols, col + 1)
+                if rBtn then
+                    UpdateGridMember(rBtn)
+                end
+            end
+            col = col + 1
+        end
+    end
+
+    if usedCols == 0 then
+        usedCols = 1
+    end
+
+    -- Assign distinct overflow positions to inactive raid buttons out of combat so
+    -- late joiners revealed by RegisterUnitWatch during combat never stack at (0, 0).
+    if not inCombat then
+        local ovCol = usedCols
+        local ovRow = 0
+        for r = 1, 40 do
+            if not activeSet[r] and raidMembers[r] then
+                if ovRow >= 5 then
+                    ovCol = ovCol + 1
+                    ovRow = 0
+                end
+                raidMembers[r]:ClearAllPoints()
+                raidMembers[r]:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", ovCol * 81, -(ovRow * 37))
+                ovRow = ovRow + 1
+            end
+        end
+        gridContainer:SetSize(math.max(78, usedCols * 81 - 3), math.max(34, maxRows * 37 - 3))
+        if not isLocked and gridMover:IsShown() then
+            SyncGridMoverToContainer()
+        end
+    else
+        pendingCombatGridSync = true
+    end
+end
+
 local function UpdatePartyGrid()
     local inCombat = InCombatLockdown and InCombatLockdown()
+    local inRaidOrBG = IsInRaidOrBattleground()
     if not IsGridPartyEnabled() then
-        SyncGridVisibilityDrivers(false, false)
+        SyncGridVisibilityDrivers("none", false)
+        SyncBlizzardRaidVisibility(false)
         if gridContainer:IsShown() then
             if not inCombat then gridContainer:Hide() else pendingCombatGridSync = true end
+        end
+        if not inCombat and gridMover and gridMover:IsShown() then
+            gridMover:Hide()
         end
         return
     end
@@ -3984,8 +4310,6 @@ local function UpdatePartyGrid()
 
     local s = GetSettings()
     local showSolo = s.gridPartyShowSolo == true
-    SyncGridVisibilityDrivers(true, showSolo)
-
     local isLocked = (s.gridPartyLocked ~= false)
     if s.gridPartyPos and not gridContainer.posLoaded and not inCombat then
         gridContainer.posLoaded = true
@@ -3993,12 +4317,14 @@ local function UpdatePartyGrid()
         gridContainer:SetPoint(s.gridPartyPos.point, UIParent, s.gridPartyPos.relPoint, s.gridPartyPos.x, s.gridPartyPos.y)
     end
 
-    if not inGrp and not showSolo then
+    if not inGrp and (inRaidOrBG or not showSolo) then
+        SyncGridVisibilityDrivers("none", false)
+        SyncBlizzardRaidVisibility(false)
         if gridContainer:IsShown() then
             if not inCombat then gridContainer:Hide() else pendingCombatGridSync = true end
         end
         if not inCombat and gridMover then
-            if isLocked then
+            if isLocked or inRaidOrBG then
                 gridMover:Hide()
             else
                 SyncGridMoverToContainer()
@@ -4023,6 +4349,15 @@ local function UpdatePartyGrid()
         pendingCombatGridSync = true
     end
 
+    local useRaidGrid = inRaidOrBG and IsInRaidGroupNow()
+    if useRaidGrid then
+        LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
+        return
+    end
+
+    SyncGridVisibilityDrivers("party", showSolo)
+    SyncBlizzardRaidVisibility(false)
+
     local activeCount = 0
     for i = 1, 5 do
         local btn = gridMembers[i]
@@ -4044,7 +4379,7 @@ local function UpdatePartyGrid()
     end
 
     if not inCombat then
-        gridContainer:SetHeight(math.max(44, activeCount * 47))
+        gridContainer:SetSize(114, math.max(44, activeCount * 47))
         if not isLocked and gridMover:IsShown() then
             SyncGridMoverToContainer()
         end
@@ -4064,7 +4399,8 @@ local function UpdateAllPartyMembers()
     if IsGridPartyEnabled() then
         UpdatePartyGrid()
     else
-        SyncGridVisibilityDrivers(false, false)
+        SyncGridVisibilityDrivers("none", false)
+        SyncBlizzardRaidVisibility(false)
         if gridContainer and gridContainer:IsShown() then
             if not inCombat then
                 gridContainer:Hide()
@@ -4075,28 +4411,25 @@ local function UpdateAllPartyMembers()
         elseif not inCombat and gridMover and gridMover:IsShown() then
             gridMover:Hide()
         end
-        for i = 1, 4 do
-            local frame = _G["PartyMemberFrame" .. i]
-            if frame then
-                local u = frame.unit or ("party" .. i)
-                if UnitExists(u) and not (InCombatLockdown and InCombatLockdown()) and not frame:IsShown() then
-                    frame:Show()
-                end
-                UpdatePartyMember(frame)
-            end
-        end
-        if CompactPartyFrame and CompactPartyFrame:IsShown() then
-            for i = 1, 5 do
-                local f = _G["CompactPartyFrameMember" .. i]
-                if f then
-                    UpdateCompactPartyFrame(f, false)
+        if not IsInRaidOrBattleground() then
+            for i = 1, 4 do
+                local frame = _G["PartyMemberFrame" .. i]
+                if frame then
+                    local u = frame.unit or ("party" .. i)
+                    if UnitExists(u) and not inCombat and not frame:IsShown() then
+                        frame:Show()
+                    end
+                    UpdatePartyMember(frame)
                 end
             end
-        end
-        if CompactRaidFrameContainer and CompactRaidFrameContainer:IsShown() and CompactRaidFrameContainer_ApplyToFrames then
-            pcall(CompactRaidFrameContainer_ApplyToFrames, CompactRaidFrameContainer, "normal", function(f)
-                if f then UpdateCompactPartyFrame(f, false) end
-            end)
+            if CompactPartyFrame and CompactPartyFrame:IsShown() then
+                for i = 1, 5 do
+                    local f = _G["CompactPartyFrameMember" .. i]
+                    if f then
+                        UpdateCompactPartyFrame(f, false)
+                    end
+                end
+            end
         end
     end
 end
@@ -4480,6 +4813,10 @@ local function SafeRegisterEvent(frame, evt)
     pcall(frame.RegisterEvent, frame, evt)
 end
 
+local function IsGroupOrRaidUnit(u)
+    return type(u) == "string" and (u == "player" or u:match("^party%d+$") or u:match("^raid%d+$")) ~= nil
+end
+
 local evFrame = CreateFrame("Frame")
 SafeRegisterEvent(evFrame, "PLAYER_LOGIN")
 SafeRegisterEvent(evFrame, "PLAYER_ENTERING_WORLD")
@@ -4491,6 +4828,8 @@ SafeRegisterEvent(evFrame, "ROLE_CHANGED_INFORM")
 SafeRegisterEvent(evFrame, "PARTY_MEMBER_ENABLE")
 SafeRegisterEvent(evFrame, "PARTY_MEMBER_DISABLE")
 SafeRegisterEvent(evFrame, "RAID_ROSTER_UPDATE")
+SafeRegisterEvent(evFrame, "UPDATE_BATTLEFIELD_STATUS")
+SafeRegisterEvent(evFrame, "PVP_MATCH_STATE_CHANGED")
 SafeRegisterEvent(evFrame, "UNIT_CONNECTION")
 SafeRegisterEvent(evFrame, "UNIT_PORTRAIT_UPDATE")
 SafeRegisterEvent(evFrame, "ZONE_CHANGED_NEW_AREA")
@@ -4543,7 +4882,8 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
         elseif event == "PLAYER_ENTERING_WORLD" or event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED"
             or event == "PARTY_LEADER_CHANGED" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM"
             or event == "PARTY_MEMBER_ENABLE" or event == "PARTY_MEMBER_DISABLE"
-            or event == "RAID_ROSTER_UPDATE" or event == "UNIT_CONNECTION" or event == "ZONE_CHANGED_NEW_AREA" then
+            or event == "RAID_ROSTER_UPDATE" or event == "UPDATE_BATTLEFIELD_STATUS" or event == "PVP_MATCH_STATE_CHANGED"
+            or event == "UNIT_CONNECTION" or event == "ZONE_CHANGED_NEW_AREA" then
             if event == "PLAYER_ENTERING_WORLD" then
                 lastGuidByUnit = {}
                 lastNameByUnit = {}
@@ -4557,6 +4897,9 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
                 pendingCastTargets = {}
                 playerPreCombatBuffFrameCount = nil
                 for _, u in ipairs(GRID_UNITS) do
+                    ClearUnitSlotMetadata(u)
+                end
+                for _, u in ipairs(RAID_UNITS) do
                     ClearUnitSlotMetadata(u)
                 end
             elseif event == "GROUP_ROSTER_UPDATE" or event == "PARTY_MEMBERS_CHANGED" or event == "RAID_ROSTER_UPDATE" then
@@ -4586,10 +4929,10 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
         elseif event == "UNIT_NAME_UPDATE" then
             if arg1 and arg1:match("^nameplate%d+$") then
                 UpdateNameplateUnit(arg1)
-            elseif arg1 and arg1:match("^party%d+$") then
+            elseif IsGroupOrRaidUnit(arg1) then
                 if IsGridPartyEnabled() then
-                    UpdatePartyGrid()
-                else
+                    UpdateGridMemberByUnit(arg1)
+                elseif type(arg1) == "string" and arg1:match("^party%d+$") then
                     local num = arg1:match("^party(%d+)$")
                     local f = _G["PartyMemberFrame" .. num]
                     if f then UpdatePartyMember(f) end
@@ -4598,10 +4941,10 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
         elseif event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
             if arg1 == "target" then
                 UpdateTargetFrame()
-            elseif arg1 and (arg1:match("^party%d+$") or arg1 == "player") then
+            elseif IsGroupOrRaidUnit(arg1) then
                 if IsGridPartyEnabled() then
-                    UpdatePartyGrid()
-                else
+                    UpdateGridMemberByUnit(arg1)
+                elseif type(arg1) == "string" and arg1:match("^party%d+$") then
                     local num = arg1:match("^party(%d+)$")
                     local f = num and _G["PartyMemberFrame" .. num]
                     if f then UpdatePartyMember(f) end
@@ -4610,17 +4953,17 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
                 UpdateNameplateUnit(arg1)
             end
         elseif event == "UNIT_POWER_UPDATE" or event == "UNIT_MANA" or event == "UNIT_ENERGY" or event == "UNIT_RAGE" or event == "UNIT_THREAT_SITUATION_UPDATE" then
-            if IsGridPartyEnabled() and arg1 and (arg1:match("^party%d+$") or arg1 == "player") then
-                UpdatePartyGrid()
+            if IsGridPartyEnabled() and IsGroupOrRaidUnit(arg1) then
+                UpdateGridMemberByUnit(arg1)
             end
         elseif event == "UNIT_AURA" then
             if arg1 then
                 if FP.RecordCombatUnitAuraEvent and InCombatLockdown and InCombatLockdown() then
                     pcall(FP.RecordCombatUnitAuraEvent, FP, arg1, arg2)
                 end
-                if IsGridPartyEnabled() and (arg1:match("^party%d+$") or arg1 == "player") then
-                    UpdatePartyGrid()
-                elseif arg1:match("^party%d+$") then
+                if IsGridPartyEnabled() and IsGroupOrRaidUnit(arg1) then
+                    UpdateGridMemberByUnit(arg1)
+                elseif type(arg1) == "string" and arg1:match("^party%d+$") then
                     local num = arg1:match("^party(%d+)$")
                     local f = _G["PartyMemberFrame" .. num]
                     if f then pcall(UpdatePartyAuras, f) end
@@ -4635,8 +4978,8 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
                 pcall(FP.RecordCombatSpellCastEvent, FP, arg1, arg2, arg3)
             end
             pcall(HandleCombatSpellCastSucceeded, arg1, arg2, arg3)
-            if IsGridPartyEnabled() and arg1 and (arg1:match("^party%d+$") or arg1 == "player") then
-                UpdatePartyGrid()
+            if IsGridPartyEnabled() and IsGroupOrRaidUnit(arg1) then
+                UpdateGridMemberByUnit(arg1)
             end
         elseif event == "PLAYER_TALENT_UPDATE" or event == "CHARACTER_POINTS_CHANGED" then
             RefreshAllGridDispelBindings()
@@ -4658,17 +5001,20 @@ evFrame:SetScript("OnUpdate", function(self, elapsed)
         FP:TickPartyCombatDebug(elapsed or 0)
     end
     partyElapsed = partyElapsed + (elapsed or 0)
-    if partyElapsed >= 0.25 then
+    local pollInterval = (gridDriversMode == "raid") and 0.50 or 0.25
+    if partyElapsed >= pollInterval then
         partyElapsed = 0
         if IsClassFeaturesEnabled() then
             local inGroup = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
                 or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
                 or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
             local showSolo = GetSettings().gridPartyShowSolo == true
-            if inGroup or showSolo then
-                local okUp, errUp = pcall(UpdateAllPartyMembers)
-                if not okUp and FP.RecordCombatDebugError then
-                    FP:RecordCombatDebugError("UpdateAllPartyMembers", errUp)
+            if inGroup or showSolo or (gridContainer and gridContainer:IsShown()) or blizzRaidFramesHiddenByNK then
+                if IsGridPartyEnabled() or (not IsInRaidOrBattleground()) or (gridContainer and gridContainer:IsShown()) or blizzRaidFramesHiddenByNK then
+                    local okUp, errUp = pcall(UpdateAllPartyMembers)
+                    if not okUp and FP.RecordCombatDebugError then
+                        FP:RecordCombatDebugError("UpdateAllPartyMembers", errUp)
+                    end
                 end
             end
         end
@@ -5533,14 +5879,18 @@ end
 function FP:DumpPartyStatus()
     local enabled = IsClassFeaturesEnabled()
     local gridEnabled = IsGridPartyEnabled()
+    local inRaidOrBG, instKind = IsInRaidOrBattleground()
+    local raidGridCfg = IsGridRaidEnabled()
     local inGrp = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
         or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
         or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0) or false
     local nMembers = (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0))
         or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0)) or 0
-    FP:Print(string.format("ClassFrames: %s | Style: %s | InGroup: %s | Members: %d",
+    FP:Print(string.format("ClassFrames: %s | GridAttiva: %s | Raid/BG: %s(%s) | GrigliaRaid: %s | InGroup: %s | Members: %d",
         enabled and "|cff00ff00ON|r" or "|cffff0000OFF|r",
-        gridEnabled and "|cff00ff96GRIGLIA|r" or "|cffffaa00CLASSICO|r",
+        gridEnabled and "|cff00ff96ON|r" or "|cffffaa00OFF|r",
+        tostring(inRaidOrBG), tostring(instKind or "-"),
+        raidGridCfg and "|cff00ff00ON|r" or "|cffaaaaaaAUTO-HIDE|r",
         tostring(inGrp), nMembers))
     for i = 1, 4 do
         local f = _G["PartyMemberFrame" .. i]
@@ -5559,7 +5909,7 @@ end
 SLASH_NKPARTY1 = "/nkparty"
 SlashCmdList["NKPARTY"] = function(msg)
     msg = (msg and msg:lower():match("^%s*(.-)%s*$")) or ""
-    if msg == "grid" or msg == "classic" then
+    if msg == "grid" or msg == "classic" or msg == "raid" then
         SLASH_NKGRID1 = "/nkgrid"
         SlashCmdList["NKGRID"](msg)
     elseif msg == "log auto" then
@@ -5573,7 +5923,7 @@ SlashCmdList["NKPARTY"] = function(msg)
         FP:DumpPartyAuraDebug("MANUAL", true)
     else
         FP:DumpPartyStatus()
-        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (Griglia/Classico), |cff00ff96/nkgrid unlock|r, |cff00ff96/nkgrid solo|r, |cff00ff96/nkparty log|r (diagnostica buff/dispel)")
+        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (Griglia/Classico), |cff00ff96/nkgrid raid|r (Sostituisci Raid/BG), |cff00ff96/nkgrid unlock|r, |cff00ff96/nkgrid solo|r, |cff00ff96/nkparty log|r")
     end
 end
 
@@ -5592,6 +5942,10 @@ SlashCmdList["NKGRID"] = function(msg)
     elseif msg == "solo" then
         s.gridPartyShowSolo = not (s.gridPartyShowSolo == true)
         FP:Print("Griglia Party (Anteprima Solo): " .. (s.gridPartyShowSolo and "|cff00ff00ATTIVA|r" or "|cffff0000DISATTIVA|r"))
+        UpdateAllPartyMembers()
+    elseif msg == "raid" then
+        s.useGridRaidFrames = not (s.useGridRaidFrames == true)
+        FP:Print("Griglia Estesa Raid/BG (Sostituzione Blizzard): " .. (s.useGridRaidFrames and "|cff00ff00ATTIVA (1-40)|r" or "|cffffaa00DISATTIVA (Nascondi auto in Raid/BG)|r"))
         UpdateAllPartyMembers()
     elseif msg == "log clear" then
         FP:ClearPartyAuraDebug()

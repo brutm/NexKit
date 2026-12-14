@@ -1754,6 +1754,13 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
+            kind = "checkbox", key = "useGridRaidFrames", default = false,
+            labelKey = "SETTING_GRID_RAID", tipKey = "SETTING_GRID_RAID_TIP", fallback = "Use Grid in Raid & Battleground (Replace)",
+            onChange = function()
+                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
+            end,
+        },
+        {
             kind = "checkbox", key = "gridPartyLocked", default = true,
             labelKey = "SETTING_GRID_LOCKED", tipKey = "SETTING_GRID_LOCKED_TIP", fallback = "Lock Grid Party Frame position",
             onChange = function()

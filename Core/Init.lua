@@ -1765,6 +1765,7 @@ local SV_DEFAULTS = {
         enableQuestStarterAlert = true,
         showClassColorsAndIcons = true,
         useGridPartyFrames      = true,
+        useGridRaidFrames       = false,
         gridPartyLocked         = true,
         gridPartyShowSolo       = false,
         gridPartyScale          = 1.0,

@@ -813,7 +813,8 @@ local function ApplyAlertVisual(entry, totalCount)
             spellIcon:SetVertexColor(1.0, 1.0, 1.0)
             spellBox:SetBackdropBorderColor(col.r, col.g, col.b, 0.95)
             local s = GetSettings()
-            local hasGridDispel = (s.showClassColorsAndIcons ~= false and s.useGridPartyFrames ~= false)
+            local hasGridDispel = (FP.IsNexusKitGridActive and FP:IsNexusKitGridActive())
+                or (not FP.IsNexusKitGridActive and s.showClassColorsAndIcons ~= false and s.useGridPartyFrames ~= false)
             if hasGridDispel then
                 actionText:SetText(string.format("|cff90e8ff%s: |cffffffff%s|r |cff88ffcc[Shift+Clic]|r", L["DISPEL_USE_SPELL"] or "Cast", entry.spellName))
             else
