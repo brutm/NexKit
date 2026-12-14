@@ -3493,10 +3493,15 @@ local function RefreshAllGridDispelBindings()
     end
 end
 
+local RAID_CELL_W = 86
+local RAID_CELL_H = 38
+local RAID_COL_STEP = 89
+local RAID_ROW_STEP = 41
+
 local function CreateGridMemberButton(frameName, unit, isRaidCell)
     local isRaid = (isRaidCell == true)
     local btn = CreateFrame("Button", frameName, gridContainer, "SecureUnitButtonTemplate")
-    btn:SetSize(isRaid and 78 or 114, isRaid and 34 or 44)
+    btn:SetSize(isRaid and RAID_CELL_W or 114, isRaid and RAID_CELL_H or 44)
     btn:SetAttribute("type1", "target")
     if isRaid then
         btn:SetAttribute("type2", "togglemenu")
@@ -3592,10 +3597,10 @@ local function CreateGridMemberButton(frameName, unit, isRaidCell)
     powerBg:SetVertexColor(0.05, 0.05, 0.05, 0.9)
     btn.powerBg = powerBg
 
-    -- Name Text (Crisp white with shadow; width clamped so secret names in combat render cleanly)
+    -- Name Text (Row 1 Left; width clamped cleanly so debuffs at Top-Right and secret names never collide)
     local nameText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     nameText:SetPoint("TOPLEFT", hpBar, "TOPLEFT", isRaid and 3 or 4, isRaid and -2 or -3)
-    nameText:SetWidth(isRaid and 50 or 76)
+    nameText:SetWidth(isRaid and 52 or 72)
     nameText:SetWordWrap(false)
     if isRaid then
         local nFont = nameText:GetFont()
@@ -3616,9 +3621,11 @@ local function CreateGridMemberButton(frameName, unit, isRaidCell)
         btn.levelText = levelText
     end
 
-    -- Health Deficit / Status Text
+    -- Health Deficit / Status Text (Row 2 Right, clear of Name & Debuffs on Row 1 and Role icon at Bottom-Right)
     local hpText = hpBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hpText:SetPoint("TOPRIGHT", hpBar, "TOPRIGHT", isRaid and -3 or -4, isRaid and -2 or -3)
+    hpText:SetPoint("BOTTOMRIGHT", hpBar, "BOTTOMRIGHT", isRaid and -16 or -19, 2)
+    hpText:SetWidth(isRaid and 30 or 54)
+    hpText:SetWordWrap(false)
     if isRaid then
         local hFont = hpText:GetFont()
         if hFont then hpText:SetFont(hFont, 9, "") end
@@ -3626,6 +3633,25 @@ local function CreateGridMemberButton(frameName, unit, isRaidCell)
     hpText:SetShadowOffset(1, -1)
     hpText:SetJustifyH("RIGHT")
     btn.hpText = hpText
+
+    -- Crisp Death Cross shown next to bottom status text when Dead / Ghost
+    local deadCross = CreateFrame("Frame", nil, hpBar)
+    deadCross:SetSize(9, 10)
+    deadCross:SetPoint("RIGHT", hpText, "LEFT", -2, 0)
+    deadCross:SetFrameLevel(hpBar:GetFrameLevel() + 2)
+    deadCross:Hide()
+
+    local dcV = deadCross:CreateTexture(nil, "OVERLAY")
+    dcV:SetTexture("Interface\\Buttons\\WHITE8x8")
+    dcV:SetSize(2, 10)
+    dcV:SetPoint("CENTER", deadCross, "CENTER", 0, 0)
+    local dcH = deadCross:CreateTexture(nil, "OVERLAY")
+    dcH:SetTexture("Interface\\Buttons\\WHITE8x8")
+    dcH:SetSize(8, 2)
+    dcH:SetPoint("CENTER", deadCross, "CENTER", 0, 2)
+    deadCross.vTex = dcV
+    deadCross.hTex = dcH
+    btn.deadCross = deadCross
 
     -- Role Icon (Tank / Healer / DPS in bottom-right of health bar, clear of debuffs & buffs)
     local roleOverlay = CreateFrame("Frame", nil, hpBar)
@@ -3706,8 +3732,8 @@ local function CreateGridMemberButton(frameName, unit, isRaidCell)
 
     -- Debuff Icons (2 slots in top right)
     btn.debuffSlots = {}
-    local debSize = isRaid and 13 or 16
-    local debStep = isRaid and 15 or 18
+    local debSize = isRaid and 12 or 16
+    local debStep = isRaid and 14 or 18
     for d = 1, 2 do
         local dBtn = CreateFrame("Button", nil, hpBar, "BackdropTemplate")
         dBtn:SetSize(debSize, debSize)
@@ -3817,7 +3843,7 @@ local function EnsureRaidGridMembers()
             local btn = CreateGridMemberButton("NKPartyGridRaidMember" .. r, RAID_UNITS[r], true)
             local col = math.floor((r - 1) / 5)
             local row = (r - 1) % 5
-            btn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * 81, -(row * 37))
+            btn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * RAID_COL_STEP, -(row * RAID_ROW_STEP))
             btn:Hide()
             raidMembers[r] = btn
         end
@@ -3994,8 +4020,8 @@ local function UpdateGridMember(btn)
 
     local okName, rawName = pcall(UnitName, unit)
     if okName and IsSafeStr(rawName) then
-        local maxLen = btn.isRaidCell and 7 or 11
-        local cutLen = btn.isRaidCell and 6 or 9
+        local maxLen = btn.isRaidCell and 8 or 11
+        local cutLen = btn.isRaidCell and 7 or 9
         local dispName = (#rawName > maxLen) and (string.sub(rawName, 1, cutLen) .. "..") or rawName
         btn.lastSafeName = dispName
         btn.nameText:SetText(dispName)
@@ -4026,6 +4052,14 @@ local function UpdateGridMember(btn)
         local unitRole = ResolveUnitPartyRole(unit, class, not btn.isRaidCell)
         ApplyRoleIcon(btn.roleOverlay, btn.roleIcon, unitRole)
     end
+    if btn.hpText and btn.hpBar then
+        btn.hpText:ClearAllPoints()
+        if btn.roleOverlay and btn.roleOverlay:IsShown() then
+            btn.hpText:SetPoint("BOTTOMRIGHT", btn.roleOverlay, "BOTTOMLEFT", -3, 0)
+        else
+            btn.hpText:SetPoint("BOTTOMRIGHT", btn.hpBar, "BOTTOMRIGHT", btn.isRaidCell and -3 or -4, 2)
+        end
+    end
 
     local rawHp, rawMaxHp, isSafeHp = ReadUnitBarValues(unit, UnitHealth, UnitHealthMax)
 
@@ -4052,12 +4086,24 @@ local function UpdateGridMember(btn)
         btn.hpBar:SetStatusBarColor(0.4, 0.4, 0.4)
         btn.hpBg:SetVertexColor(0.15, 0.15, 0.15, 0.9)
         btn.hpText:SetText("|cff888888Off|r")
+        if btn.deadCross then btn.deadCross:Hide() end
     elseif isDead then
         ApplyUnitStatusBarValues(btn.hpBar, unit, rawHp, rawMaxHp, isSafeHp, true, false, UnitHealthPercent)
         btn.hpBar:SetStatusBarColor(0.25, 0.25, 0.25)
         btn.hpBg:SetVertexColor(0.1, 0.1, 0.1, 0.9)
-        btn.hpText:SetText(isGhost and "|cffaaaaaaFantasma|r" or "|cffff2020Morto|r")
+        if isGhost then
+            btn.hpText:SetText(btn.isRaidCell and "|cffaaaaaaFant.|r" or "|cffaaaaaaFantasma|r")
+        else
+            btn.hpText:SetText("|cffff2020Morto|r")
+        end
+        if btn.deadCross then
+            local cr, cg, cb = isGhost and 0.72 or 1.0, isGhost and 0.76 or 0.22, isGhost and 0.85 or 0.22
+            btn.deadCross.vTex:SetVertexColor(cr, cg, cb, 0.95)
+            btn.deadCross.hTex:SetVertexColor(cr, cg, cb, 0.95)
+            btn.deadCross:Show()
+        end
     else
+        if btn.deadCross then btn.deadCross:Hide() end
         ApplyUnitStatusBarValues(btn.hpBar, unit, rawHp, rawMaxHp, isSafeHp, false, true, UnitHealthPercent)
         btn.hpBar:SetStatusBarColor(color.r, color.g, color.b)
         btn.hpBg:SetVertexColor(color.r * 0.22, color.g * 0.22, color.b * 0.22, 0.9)
@@ -4337,7 +4383,7 @@ local function LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
                 local rBtn = raidMembers[rIdx]
                 if not inCombat and rBtn then
                     rBtn:ClearAllPoints()
-                    rBtn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * 81, -(row * 37))
+                    rBtn:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", col * RAID_COL_STEP, -(row * RAID_ROW_STEP))
                 end
                 row = row + 1
                 if row > maxRows then maxRows = row end
@@ -4366,11 +4412,11 @@ local function LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
                     ovRow = 0
                 end
                 raidMembers[r]:ClearAllPoints()
-                raidMembers[r]:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", ovCol * 81, -(ovRow * 37))
+                raidMembers[r]:SetPoint("TOPLEFT", gridContainer, "TOPLEFT", ovCol * RAID_COL_STEP, -(ovRow * RAID_ROW_STEP))
                 ovRow = ovRow + 1
             end
         end
-        gridContainer:SetSize(math.max(78, usedCols * 81 - 3), math.max(34, maxRows * 37 - 3))
+        gridContainer:SetSize(math.max(RAID_CELL_W, usedCols * RAID_COL_STEP - 3), math.max(RAID_CELL_H, maxRows * RAID_ROW_STEP - 3))
         if not isLocked and gridMover:IsShown() then
             SyncGridMoverToContainer()
         end
