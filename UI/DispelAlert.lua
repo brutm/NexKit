@@ -537,6 +537,88 @@ alertFrame:SetScript("OnDragStop", function(self)
     if FP.RefreshSettingsUI then FP:RefreshSettingsUI() end
 end)
 
+local clickBtn = CreateFrame("Button", "NKDispelAlertClickBtn", UIParent, "SecureActionButtonTemplate")
+clickBtn:SetSize(304, 58)
+clickBtn:SetFrameStrata("HIGH")
+clickBtn:SetFrameLevel(alertFrame:GetFrameLevel() + 20)
+clickBtn:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+if clickBtn.SetPassThroughButtons then
+    pcall(clickBtn.SetPassThroughButtons, clickBtn, "RightButton")
+end
+clickBtn:Hide()
+
+local clickHighlight = clickBtn:CreateTexture(nil, "HIGHLIGHT")
+clickHighlight:SetAllPoints(clickBtn)
+clickHighlight:SetTexture("Interface\\Buttons\\WHITE8x8")
+clickHighlight:SetVertexColor(1, 1, 1, 0.08)
+
+clickBtn:SetScript("OnEnter", function(self)
+    if not self.spellName then return end
+    local L = FP.L or {}
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM", 0, -4)
+    GameTooltip:ClearLines()
+    local tgt = self.targetName or self.targetUnit or "?"
+    GameTooltip:AddLine(string.format("%s -> %s", tostring(self.spellName), tostring(tgt)), 1, 1, 1)
+    GameTooltip:AddLine(L["DISPEL_CLICK_TIP"] or "Left-click banner to dispel immediately.", 0.55, 0.95, 1.0)
+    GameTooltip:Show()
+end)
+clickBtn:SetScript("OnLeave", function(self)
+    if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner() == self then
+        GameTooltip:Hide()
+    end
+end)
+
+local clickDriverArmed = false
+local clickLastSpell = nil
+local clickLastUnit = nil
+
+local function SyncClickButton(entry, inPreview, locked)
+    if InCombatLockdown and InCombatLockdown() then
+        return
+    end
+    local wantClick = (entry ~= nil) and (not inPreview) and (locked == true)
+        and alertFrame:IsShown()
+        and IsSafeStr(entry.spellName) and IsSafeStr(entry.unit)
+    if wantClick then
+        local scale = alertFrame:GetScale() or 1.0
+        if clickBtn:GetScale() ~= scale then
+            clickBtn:SetScale(scale)
+        end
+        clickBtn:ClearAllPoints()
+        clickBtn:SetSize(alertFrame:GetWidth() or 304, alertFrame:GetHeight() or 58)
+        clickBtn:SetPoint("CENTER", alertFrame, "CENTER", 0, 0)
+        if clickLastSpell ~= entry.spellName or clickLastUnit ~= entry.unit then
+            clickLastSpell = entry.spellName
+            clickLastUnit = entry.unit
+            pcall(clickBtn.SetAttribute, clickBtn, "type1", "spell")
+            pcall(clickBtn.SetAttribute, clickBtn, "spell1", entry.spellName)
+            pcall(clickBtn.SetAttribute, clickBtn, "unit", entry.unit)
+        end
+        clickBtn.spellName = entry.spellName
+        clickBtn.targetUnit = entry.unit
+        clickBtn.targetName = entry.isPlayer and (FP.L and FP.L["DISPEL_YOU"] or "YOU") or entry.unitName
+        if not clickDriverArmed and RegisterStateDriver then
+            clickDriverArmed = true
+            pcall(RegisterStateDriver, clickBtn, "visibility", "[combat] hide; show")
+        elseif not RegisterStateDriver and not clickBtn:IsShown() then
+            clickBtn:Show()
+        end
+    else
+        clickLastSpell = nil
+        clickLastUnit = nil
+        clickBtn.spellName = nil
+        clickBtn.targetUnit = nil
+        clickBtn.targetName = nil
+        if clickDriverArmed and UnregisterStateDriver then
+            clickDriverArmed = false
+            pcall(UnregisterStateDriver, clickBtn, "visibility")
+        end
+        if clickBtn:IsShown() then
+            clickBtn:Hide()
+        end
+    end
+end
+
 -- Debuff Icon Box (Left)
 local debuffBox = CreateFrame("Frame", nil, alertFrame, "BackdropTemplate")
 debuffBox:SetSize(42, 42)
@@ -815,7 +897,14 @@ local function ApplyAlertVisual(entry, totalCount)
             local s = GetSettings()
             local hasGridDispel = (FP.IsNexusKitGridActive and FP:IsNexusKitGridActive())
                 or (not FP.IsNexusKitGridActive and s.showClassColorsAndIcons ~= false and s.useGridPartyFrames ~= false)
-            if hasGridDispel then
+            local canBannerClick = (not (InCombatLockdown and InCombatLockdown()))
+                and (not entry.isPreview) and IsDispelAlertLocked()
+            if canBannerClick then
+                local clickHint = hasGridDispel
+                    and (L["DISPEL_CLICK_GRID_HINT"] or "[Click / Shift+Click]")
+                    or (L["DISPEL_CLICK_HINT"] or "[Click]")
+                actionText:SetText(string.format("|cff90e8ff%s: |cffffffff%s|r |cff88ffcc%s|r", L["DISPEL_USE_SPELL"] or "Cast", entry.spellName, clickHint))
+            elseif hasGridDispel then
                 actionText:SetText(string.format("|cff90e8ff%s: |cffffffff%s|r |cff88ffcc[Shift+Clic]|r", L["DISPEL_USE_SPELL"] or "Cast", entry.spellName))
             else
                 actionText:SetText(string.format("|cff90e8ff%s: |cffffffff%s|r", L["DISPEL_USE_SPELL"] or "Cast", entry.spellName))
@@ -845,6 +934,7 @@ local function UpdateDispelAlert()
     if not IsDispelAlertEnabled() then
         lastAlertKey = nil
         if alertFrame:IsShown() then alertFrame:Hide() end
+        SyncClickButton(nil, true, locked)
         return
     end
 
@@ -863,16 +953,19 @@ local function UpdateDispelAlert()
         end
         ApplyAlertVisual(top, #matches)
         if not alertFrame:IsShown() then alertFrame:Show() end
+        SyncClickButton(top, false, locked)
     elseif inPreview then
         lastAlertKey = nil
         ApplyAlertVisual(BuildPreviewEntry(), 1)
         if not alertFrame:IsShown() then alertFrame:Show() end
+        SyncClickButton(nil, true, locked)
     else
         lastAlertKey = nil
         if alertFrame:IsShown() then
             alertFrame:SetAlpha(1.0)
             alertFrame:Hide()
         end
+        SyncClickButton(nil, false, locked)
     end
 end
 
