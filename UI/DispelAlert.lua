@@ -537,6 +537,21 @@ alertFrame:SetScript("OnDragStop", function(self)
     if FP.RefreshSettingsUI then FP:RefreshSettingsUI() end
 end)
 
+local function ApplyFrameAnchorFromSettings(targetFrame)
+    local s = GetSettings()
+    local presetKey = s.dispelAlertPosPreset
+    if not presetKey then
+        presetKey = s.dispelAlertPos and "CUSTOM" or "TOPRIGHT"
+    end
+    targetFrame:ClearAllPoints()
+    if presetKey == "CUSTOM" and type(s.dispelAlertPos) == "table" and s.dispelAlertPos.point then
+        targetFrame:SetPoint(s.dispelAlertPos.point, UIParent, s.dispelAlertPos.relPoint or s.dispelAlertPos.point, s.dispelAlertPos.x or 0, s.dispelAlertPos.y or 0)
+    else
+        local p = FindPreset(DISPEL_POS_PRESETS, presetKey ~= "CUSTOM" and presetKey or "TOPRIGHT")
+        targetFrame:SetPoint(p.point or "TOPRIGHT", UIParent, p.relPoint or "TOPRIGHT", p.x or -230, p.y or -145)
+    end
+end
+
 local clickBtn = CreateFrame("Button", "NKDispelAlertClickBtn", UIParent, "SecureActionButtonTemplate")
 clickBtn:SetSize(304, 58)
 clickBtn:SetFrameStrata("HIGH")
@@ -571,7 +586,10 @@ end)
 local clickDriverArmed = false
 local clickLastSpell = nil
 local clickLastUnit = nil
+local clickLastPosKey = nil
 
+-- Anchor clickBtn ONLY to UIParent (never to alertFrame), because anchoring a protected
+-- SecureActionButtonTemplate to an unprotected frame taints alertFrame:Hide()/Show() in combat.
 local function SyncClickButton(entry, inPreview, locked)
     if InCombatLockdown and InCombatLockdown() then
         return
@@ -581,12 +599,17 @@ local function SyncClickButton(entry, inPreview, locked)
         and IsSafeStr(entry.spellName) and IsSafeStr(entry.unit)
     if wantClick then
         local scale = alertFrame:GetScale() or 1.0
-        if clickBtn:GetScale() ~= scale then
-            clickBtn:SetScale(scale)
+        local s = GetSettings()
+        local posKey = tostring(scale) .. "|" .. tostring(s.dispelAlertPosPreset)
+            .. "|" .. (s.dispelAlertPos and (tostring(s.dispelAlertPos.x) .. "," .. tostring(s.dispelAlertPos.y)) or "")
+        if clickLastPosKey ~= posKey then
+            clickLastPosKey = posKey
+            if clickBtn:GetScale() ~= scale then
+                clickBtn:SetScale(scale)
+            end
+            clickBtn:SetSize(alertFrame:GetWidth() or 304, alertFrame:GetHeight() or 58)
+            ApplyFrameAnchorFromSettings(clickBtn)
         end
-        clickBtn:ClearAllPoints()
-        clickBtn:SetSize(alertFrame:GetWidth() or 304, alertFrame:GetHeight() or 58)
-        clickBtn:SetPoint("CENTER", alertFrame, "CENTER", 0, 0)
         if clickLastSpell ~= entry.spellName or clickLastUnit ~= entry.unit then
             clickLastSpell = entry.spellName
             clickLastUnit = entry.unit
@@ -729,19 +752,9 @@ local function PlayDispelCue(force)
 end
 
 local function ApplyAlertAnchor()
-    local s = GetSettings()
-    local presetKey = s.dispelAlertPosPreset
-    if not presetKey then
-        presetKey = s.dispelAlertPos and "CUSTOM" or "TOPRIGHT"
-    end
-    alertFrame:ClearAllPoints()
-    if presetKey == "CUSTOM" and type(s.dispelAlertPos) == "table" and s.dispelAlertPos.point then
-        alertFrame:SetPoint(s.dispelAlertPos.point, UIParent, s.dispelAlertPos.relPoint or s.dispelAlertPos.point, s.dispelAlertPos.x or 0, s.dispelAlertPos.y or 0)
-    else
-        local p = FindPreset(DISPEL_POS_PRESETS, presetKey ~= "CUSTOM" and presetKey or "TOPRIGHT")
-        alertFrame:SetPoint(p.point or "TOPRIGHT", UIParent, p.relPoint or "TOPRIGHT", p.x or -230, p.y or -145)
-    end
+    ApplyFrameAnchorFromSettings(alertFrame)
     alertFrame.posLoaded = true
+    clickLastPosKey = nil
 end
 
 local function BuildPreviewEntry()
