@@ -1761,6 +1761,13 @@ local SETTINGS_CONTROLS = {
             end,
         },
         {
+            kind = "checkbox", key = "hideBlizzardPartyFrames", default = true,
+            labelKey = "SETTING_GRID_HIDE_BLIZZ", tipKey = "SETTING_GRID_HIDE_BLIZZ_TIP", fallback = "Hide official Blizzard party frames/grid",
+            onChange = function()
+                if FP.RefreshClassFrames then FP:RefreshClassFrames() end
+            end,
+        },
+        {
             kind = "checkbox", key = "gridPartyLocked", default = true,
             labelKey = "SETTING_GRID_LOCKED", tipKey = "SETTING_GRID_LOCKED_TIP", fallback = "Lock Grid Party Frame position",
             onChange = function(checked)

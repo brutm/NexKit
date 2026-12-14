@@ -22,7 +22,7 @@ local function GetAddonVersion()
     elseif GetAddOnMetadata then
         v = GetAddOnMetadata(name, "Version") or GetAddOnMetadata("NexusKit", "Version") or GetAddOnMetadata("NexKit", "Version")
     end
-    return (v and v ~= "" and v ~= "@project-version@") and v or "0.3.9"
+    return (v and v ~= "" and v ~= "@project-version@") and v or "0.3.10"
 end
 
 FP.VERSION      = GetAddonVersion()
@@ -1766,6 +1766,7 @@ local SV_DEFAULTS = {
         showClassColorsAndIcons = true,
         useGridPartyFrames      = true,
         useGridRaidFrames       = false,
+        hideBlizzardPartyFrames = true,
         gridPartyLocked         = true,
         gridPartyShowSolo       = false,
         gridPartyScale          = 1.0,

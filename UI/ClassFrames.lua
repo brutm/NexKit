@@ -3186,18 +3186,84 @@ function FP:IsNexusKitGridActive()
     return IsGridPartyEnabled()
 end
 
-local blizzRaidFramesHiddenByNK = false
+local blizzHiddenByNK = {}
 
-local function HookBlizzardRaidContainers()
-    for _, gName in ipairs({ "CompactRaidFrameContainer", "CompactPartyFrame" }) do
+local BLIZZ_GROUP_CONTAINERS = {
+    "CompactRaidFrameContainer",
+    "CompactPartyFrame",
+    "PartyFrame",
+    "PartyMemberFrame1",
+    "PartyMemberFrame2",
+    "PartyMemberFrame3",
+    "PartyMemberFrame4",
+}
+
+local function IsEditModeActiveSafe()
+    local em = _G["EditModeManagerFrame"]
+    if em and not IsForbiddenObj(em) and em.IsEditModeActive then
+        local ok, active = pcall(em.IsEditModeActive, em)
+        if ok and SafeBoolean(active, false) == true then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsCompactPartyCVarEnabled()
+    if GetCVarBool then
+        local okC, val = pcall(GetCVarBool, "useCompactPartyFrames")
+        if okC then return SafeBoolean(val, false) == true end
+    elseif GetCVar then
+        local okC, val = pcall(GetCVar, "useCompactPartyFrames")
+        if okC then return (val == "1" or val == true) end
+    end
+    return false
+end
+
+local function IsGroupOrGridVisibleNow(s)
+    local inGrp = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
+        or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
+        or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
+    if inGrp then return true end
+    if s.gridPartyShowSolo == true then return true end
+    local now = (GetTime and SafeCall(GetTime)) or 0
+    return (s.gridPartyLocked == false) or (gridPreviewUntil > now)
+end
+
+local function ComputeBlizzHideFlags()
+    if not IsGridPartyEnabled() then
+        return false, false
+    end
+    local s = GetSettings()
+    if IsInRaidOrBattleground() then
+        return false, (s.useGridRaidFrames == true)
+    end
+    if not IsGroupOrGridVisibleNow(s) then
+        return false, false
+    end
+    return (s.hideBlizzardPartyFrames ~= false), false
+end
+
+local function ShouldHideBlizzContainer(gName, wantHideParty, wantReplaceRaid)
+    if not gName then return false end
+    if gName == "CompactRaidFrameContainer" then
+        return wantReplaceRaid or (wantHideParty and not _G["CompactPartyFrame"])
+    end
+    return wantHideParty or wantReplaceRaid
+end
+
+local function HookBlizzardGroupContainers()
+    for _, gName in ipairs(BLIZZ_GROUP_CONTAINERS) do
         local f = _G[gName]
-        if f and not IsForbiddenObj(f) and f.HookScript and not f.nkRaidHideHooked then
-            f.nkRaidHideHooked = true
+        if f and not IsForbiddenObj(f) and f.HookScript and not f.nkGroupHideHooked then
+            f.nkGroupHideHooked = true
             f:HookScript("OnShow", function(self)
-                if IsGridPartyEnabled() and IsInRaidOrBattleground() then
+                if IsEditModeActiveSafe() then return end
+                local wantHideParty, wantReplaceRaid = ComputeBlizzHideFlags()
+                if ShouldHideBlizzContainer(gName, wantHideParty, wantReplaceRaid) then
                     if not (InCombatLockdown and InCombatLockdown()) then
-                        blizzRaidFramesHiddenByNK = true
-                        self:Hide()
+                        blizzHiddenByNK[gName] = true
+                        pcall(self.Hide, self)
                     else
                         pendingCombatGridSync = true
                     end
@@ -3207,32 +3273,97 @@ local function HookBlizzardRaidContainers()
     end
 end
 
-local function SyncBlizzardRaidVisibility(wantReplace)
-    if InCombatLockdown and InCombatLockdown() then return end
-    HookBlizzardRaidContainers()
-    if wantReplace then
-        for _, gName in ipairs({ "CompactRaidFrameContainer", "CompactPartyFrame" }) do
-            local f = _G[gName]
+local function SyncBlizzardGroupVisibility(wantHideParty, wantReplaceRaid)
+    HookBlizzardGroupContainers()
+    if InCombatLockdown and InCombatLockdown() then
+        pendingCombatGridSync = true
+        return
+    end
+    if IsEditModeActiveSafe() then return end
+
+    local toRestore = {}
+    local hasRestore = false
+    for _, gName in ipairs(BLIZZ_GROUP_CONTAINERS) do
+        local f = _G[gName]
+        if ShouldHideBlizzContainer(gName, wantHideParty, wantReplaceRaid) then
             if f and not IsForbiddenObj(f) and f.IsShown and f:IsShown() then
-                blizzRaidFramesHiddenByNK = true
+                blizzHiddenByNK[gName] = true
                 pcall(f.Hide, f)
             end
+        elseif blizzHiddenByNK[gName] then
+            toRestore[gName] = true
+            blizzHiddenByNK[gName] = nil
+            hasRestore = true
         end
-        for i = 1, 4 do
-            local pf = _G["PartyMemberFrame" .. i]
-            if pf and not IsForbiddenObj(pf) and pf:IsShown() then
-                pcall(pf.Hide, pf)
-            end
+    end
+
+    if not hasRestore then return end
+
+    local inRaidOrBG = IsInRaidOrBattleground()
+    local inGrp = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
+        or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
+        or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0)
+    local useCompact = IsCompactPartyCVarEnabled()
+
+    if not wantHideParty and not wantReplaceRaid then
+        if UpdateRaidAndPartyFrames then
+            pcall(UpdateRaidAndPartyFrames)
         end
-    elseif blizzRaidFramesHiddenByNK then
-        blizzRaidFramesHiddenByNK = false
-        if IsInRaidOrBattleground() then
-            if CompactRaidFrameManager_UpdateShown and CompactRaidFrameManager and not IsForbiddenObj(CompactRaidFrameManager) then
-                pcall(CompactRaidFrameManager_UpdateShown, CompactRaidFrameManager)
-            end
-            local crfc = _G["CompactRaidFrameContainer"]
-            if crfc and not IsForbiddenObj(crfc) and not crfc:IsShown() then
+        if inRaidOrBG and CompactRaidFrameManager_UpdateShown and CompactRaidFrameManager and not IsForbiddenObj(CompactRaidFrameManager) then
+            pcall(CompactRaidFrameManager_UpdateShown, CompactRaidFrameManager)
+        end
+    end
+
+    if toRestore["CompactRaidFrameContainer"] and not ShouldHideBlizzContainer("CompactRaidFrameContainer", wantHideParty, wantReplaceRaid) then
+        local crfc = _G["CompactRaidFrameContainer"]
+        if crfc and not IsForbiddenObj(crfc) and not crfc:IsShown() then
+            if inRaidOrBG or (not _G["CompactPartyFrame"] and inGrp and useCompact) then
                 pcall(crfc.Show, crfc)
+            end
+        end
+    end
+
+    if toRestore["CompactPartyFrame"] and not wantHideParty and not wantReplaceRaid and inGrp and not inRaidOrBG and useCompact then
+        local cpf = _G["CompactPartyFrame"]
+        if cpf and not IsForbiddenObj(cpf) and not cpf:IsShown() then
+            pcall(cpf.Show, cpf)
+        end
+    end
+
+    if toRestore["PartyFrame"] and not wantHideParty and not wantReplaceRaid and inGrp and not inRaidOrBG and not useCompact then
+        local pf = _G["PartyFrame"]
+        if pf and not IsForbiddenObj(pf) and not pf:IsShown() then
+            pcall(pf.Show, pf)
+        end
+    end
+
+    if not wantHideParty and not wantReplaceRaid and inGrp and not inRaidOrBG and not useCompact then
+        for i = 1, 4 do
+            local gName = "PartyMemberFrame" .. i
+            if toRestore[gName] then
+                local pf = _G[gName]
+                local u = pf and (pf.unit or ("party" .. i))
+                if pf and not IsForbiddenObj(pf) and u and UnitExists(u) and not pf:IsShown() then
+                    pcall(pf.Show, pf)
+                end
+            end
+        end
+    end
+end
+
+local function UpdateVisibleBlizzardPartyFrames()
+    if IsInRaidOrBattleground() then return end
+    for i = 1, 4 do
+        local frame = _G["PartyMemberFrame" .. i]
+        if frame and not IsForbiddenObj(frame) and frame:IsShown() then
+            UpdatePartyMember(frame)
+        end
+    end
+    if CompactPartyFrame and not IsForbiddenObj(CompactPartyFrame) and CompactPartyFrame:IsShown() then
+        for i = 1, 5 do
+            local f = _G["CompactPartyFrameMember" .. i]
+            if f then
+                UpdateCompactPartyFrame(f, false)
             end
         end
     end
@@ -4339,7 +4470,7 @@ local function LayoutAndUpdateRaidGrid(s, inCombat, isLocked)
         return
     end
     SyncGridVisibilityDrivers("raid", false)
-    SyncBlizzardRaidVisibility(true)
+    SyncBlizzardGroupVisibility(false, true)
 
     local grouped = {}
     for g = 1, 8 do grouped[g] = {} end
@@ -4437,7 +4568,7 @@ local function UpdatePartyGrid()
 
     if not IsGridPartyEnabled() and not (gridFeatureEnabled and inPosPreview and not inCombat) then
         SyncGridVisibilityDrivers("none", false)
-        SyncBlizzardRaidVisibility(false)
+        SyncBlizzardGroupVisibility(false, false)
         if gridContainer:IsShown() then
             if not inCombat then gridContainer:Hide() else pendingCombatGridSync = true end
         end
@@ -4458,7 +4589,7 @@ local function UpdatePartyGrid()
 
     if not inGrp and (inRaidOrBG or not showSolo) and not inPosPreview then
         SyncGridVisibilityDrivers("none", false)
-        SyncBlizzardRaidVisibility(false)
+        SyncBlizzardGroupVisibility(false, false)
         if gridContainer:IsShown() then
             if not inCombat then gridContainer:Hide() else pendingCombatGridSync = true end
         end
@@ -4494,7 +4625,9 @@ local function UpdatePartyGrid()
 
     local effectiveSolo = showSolo or inPosPreview
     SyncGridVisibilityDrivers("party", effectiveSolo)
-    SyncBlizzardRaidVisibility(false)
+    local wantHideParty = IsGridPartyEnabled() and (not inRaidOrBG) and (s.hideBlizzardPartyFrames ~= false)
+    local wantReplaceRaid = IsGridPartyEnabled() and inRaidOrBG and (s.useGridRaidFrames == true)
+    SyncBlizzardGroupVisibility(wantHideParty, wantReplaceRaid)
 
     local activeCount = 0
     for i = 1, 5 do
@@ -4528,16 +4661,12 @@ local function UpdatePartyGrid()
             SyncGridMoverToContainer()
             gridMover:Show()
         end
-        if IsGridPartyEnabled() and not inRaidOrBG then
-            for i = 1, 4 do
-                local f = _G["PartyMemberFrame" .. i]
-                if f and f:IsShown() then
-                    f:Hide()
-                end
-            end
-        end
     else
         pendingCombatGridSync = true
+    end
+
+    if not wantHideParty and not inRaidOrBG then
+        UpdateVisibleBlizzardPartyFrames()
     end
 end
 
@@ -4551,7 +4680,7 @@ local function UpdateAllPartyMembers()
         UpdatePartyGrid()
     else
         SyncGridVisibilityDrivers("none", false)
-        SyncBlizzardRaidVisibility(false)
+        SyncBlizzardGroupVisibility(false, false)
         if gridContainer and gridContainer:IsShown() then
             if not inCombat then
                 gridContainer:Hide()
@@ -4562,26 +4691,7 @@ local function UpdateAllPartyMembers()
         elseif not inCombat and gridMover and gridMover:IsShown() then
             gridMover:Hide()
         end
-        if not IsInRaidOrBattleground() then
-            for i = 1, 4 do
-                local frame = _G["PartyMemberFrame" .. i]
-                if frame then
-                    local u = frame.unit or ("party" .. i)
-                    if UnitExists(u) and not inCombat and not frame:IsShown() then
-                        frame:Show()
-                    end
-                    UpdatePartyMember(frame)
-                end
-            end
-            if CompactPartyFrame and CompactPartyFrame:IsShown() then
-                for i = 1, 5 do
-                    local f = _G["CompactPartyFrameMember" .. i]
-                    if f then
-                        UpdateCompactPartyFrame(f, false)
-                    end
-                end
-            end
-        end
+        UpdateVisibleBlizzardPartyFrames()
     end
 end
 
@@ -4870,14 +4980,26 @@ local function HookBlizzardUnitFrames()
             end
         end)
     end
+    HookBlizzardGroupContainers()
+    local em = _G["EditModeManagerFrame"]
+    if em and not IsForbiddenObj(em) and em.HookScript and not em.nkPartySyncHooked then
+        em.nkPartySyncHooked = true
+        em:HookScript("OnHide", function()
+            if C_Timer and C_Timer.After then
+                C_Timer.After(0, UpdateAllPartyMembers)
+            else
+                UpdateAllPartyMembers()
+            end
+        end)
+    end
     for i = 1, 4 do
         local f = _G["PartyMemberFrame" .. i]
         if f then
             if f.HookScript and not f.nkShowHooked then
                 f.nkShowHooked = true
                 f:HookScript("OnShow", function(self)
-                    if IsGridPartyEnabled() and not (InCombatLockdown and InCombatLockdown()) then
-                        self:Hide()
+                    local wantHideParty, wantReplaceRaid = ComputeBlizzHideFlags()
+                    if ShouldHideBlizzContainer(self:GetName(), wantHideParty, wantReplaceRaid) then
                         return
                     end
                     UpdatePartyMember(self)
@@ -5004,6 +5126,7 @@ SafeRegisterEvent(evFrame, "PLAYER_REGEN_DISABLED")
 SafeRegisterEvent(evFrame, "PLAYER_REGEN_ENABLED")
 SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SENT")
 SafeRegisterEvent(evFrame, "UNIT_SPELLCAST_SUCCEEDED")
+SafeRegisterEvent(evFrame, "CVAR_UPDATE")
 
 evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
     local okEv, errEv = pcall(function()
@@ -5060,6 +5183,8 @@ evFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4, ...)
             end
             UpdateAllPartyMembers()
             UpdateTargetFrame()
+        elseif event == "CVAR_UPDATE" and arg1 == "useCompactPartyFrames" then
+            UpdateAllPartyMembers()
         elseif event == "UNIT_PORTRAIT_UPDATE" then
             if arg1 and arg1:match("^party%d+$") then
                 local num = arg1:match("^party(%d+)$")
@@ -6119,14 +6244,16 @@ function FP:DumpPartyStatus()
     local gridEnabled = IsGridPartyEnabled()
     local inRaidOrBG, instKind = IsInRaidOrBattleground()
     local raidGridCfg = IsGridRaidEnabled()
+    local hideBlizzCfg = (GetSettings().hideBlizzardPartyFrames ~= false)
     local inGrp = (IsInGroup and SafeBoolean(SafeCall(IsInGroup), false))
         or (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0) > 0)
         or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0) > 0) or false
     local nMembers = (GetNumGroupMembers and SafeNumber(SafeCall(GetNumGroupMembers), 0))
         or (GetNumPartyMembers and SafeNumber(SafeCall(GetNumPartyMembers), 0)) or 0
-    FP:Print(string.format("ClassFrames: %s | GridAttiva: %s | Raid/BG: %s(%s) | GrigliaRaid: %s | InGroup: %s | Members: %d",
+    FP:Print(string.format("ClassFrames: %s | GridAttiva: %s | NascondiBlizz: %s | Raid/BG: %s(%s) | GrigliaRaid: %s | InGroup: %s | Members: %d",
         enabled and "|cff00ff00ON|r" or "|cffff0000OFF|r",
         gridEnabled and "|cff00ff96ON|r" or "|cffffaa00OFF|r",
+        hideBlizzCfg and "|cff00ff00ON|r" or "|cffffaa00OFF|r",
         tostring(inRaidOrBG), tostring(instKind or "-"),
         raidGridCfg and "|cff00ff00ON|r" or "|cffaaaaaaAUTO-HIDE|r",
         tostring(inGrp), nMembers))
@@ -6147,7 +6274,7 @@ end
 SLASH_NKPARTY1 = "/nkparty"
 SlashCmdList["NKPARTY"] = function(msg)
     msg = (msg and msg:lower():match("^%s*(.-)%s*$")) or ""
-    if msg == "grid" or msg == "classic" or msg == "raid" or msg == "reset" or msg == "unlock" or msg == "lock" then
+    if msg == "grid" or msg == "classic" or msg == "raid" or msg == "hideblizz" or msg == "blizz" or msg == "reset" or msg == "unlock" or msg == "lock" then
         SLASH_NKGRID1 = "/nkgrid"
         SlashCmdList["NKGRID"](msg)
     elseif msg == "log auto" then
@@ -6161,7 +6288,7 @@ SlashCmdList["NKPARTY"] = function(msg)
         FP:DumpPartyAuraDebug("MANUAL", true)
     else
         FP:DumpPartyStatus()
-        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (Griglia/Classico), |cff00ff96/nkgrid raid|r (Sostituisci Raid/BG), |cff00ff96/nkgrid unlock|r, |cff00ff96/nkgrid solo|r, |cff00ff96/nkparty log|r")
+        FP:Print("Comandi Party: |cff00ff96/nkgrid|r (Griglia/Classico), |cff00ff96/nkgrid raid|r (Sostituisci Raid/BG), |cff00ff96/nkgrid hideblizz|r (Nascondi/Mostra frame Blizzard), |cff00ff96/nkgrid unlock|r, |cff00ff96/nkgrid solo|r, |cff00ff96/nkparty log|r")
     end
 end
 
@@ -6185,6 +6312,11 @@ SlashCmdList["NKGRID"] = function(msg)
         s.useGridRaidFrames = not (s.useGridRaidFrames == true)
         FP:Print("Griglia Estesa Raid/BG (Sostituzione Blizzard): " .. (s.useGridRaidFrames and "|cff00ff00ATTIVA (1-40)|r" or "|cffffaa00DISATTIVA (Nascondi auto in Raid/BG)|r"))
         UpdateAllPartyMembers()
+    elseif msg == "hideblizz" or msg == "blizz" then
+        s.hideBlizzardPartyFrames = not (s.hideBlizzardPartyFrames ~= false)
+        FP:Print("Griglia/Frame Party Blizzard: " .. (s.hideBlizzardPartyFrames and "|cff00ff00NASCOSTI (Sostituiti)|r" or "|cffffaa00VISIBILI|r"))
+        UpdateAllPartyMembers()
+        if FP.RefreshSettingsUI then FP:RefreshSettingsUI() end
     elseif msg == "log clear" then
         FP:ClearPartyAuraDebug()
     elseif msg == "log" then
